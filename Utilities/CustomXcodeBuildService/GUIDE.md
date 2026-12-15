@@ -232,6 +232,7 @@ their child processes.
 
 The service's dependencies are pinned in `Distribution/ServiceDependencies.resolved`.
 
-CI builds one archive on the `xcode-27` runner for each pull request and release.
-It tests that archive with Xcode 26, Xcode 27, and the latest beta on the
+CI builds one archive per run. In this fork, pull requests and manual checks
+use a disposable `xcode-runnerkit-public` VM. Release builds use `xcode-27`.
+CI tests that archive with Xcode 26, Xcode 27, and the latest beta on the
 `macos-26` and `xcode-27` runners, and installs it with Homebrew and mise.

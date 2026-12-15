@@ -163,4 +163,4 @@ python3 Utilities/CustomXcodeBuildService/Distribution/release.py package \
 
 サービスが依存するパッケージのバージョンは、`Distribution/ServiceDependencies.resolved` で固定しています。
 
-CI は、プルリクエストとリリースごとに、`xcode-27` のランナーでアーカイブを 1 つビルドします。そのアーカイブを、`macos-26` と `xcode-27` のランナーで Xcode 26、Xcode 27、最新のベータ版と組み合わせてテストします。Homebrew と mise でインストールできることも確かめます。
+この fork の CI では、プルリクエストと手動検証にジョブごとに作成される `xcode-runnerkit-public` の VM を使い、リリースには `xcode-27` を使います。各実行でアーカイブを 1 つビルドします。そのアーカイブを、`macos-26` と `xcode-27` のランナーで Xcode 26、Xcode 27、最新のベータ版と組み合わせてテストします。Homebrew と mise でインストールできることも確かめます。
