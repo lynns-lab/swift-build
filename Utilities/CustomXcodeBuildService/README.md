@@ -120,6 +120,10 @@ interrupted.
 
 ### Homebrew
 
+If you installed from `lynnswap/tap`, keep that local tap name. Run
+`brew tap --custom-remote lynnswap/tap https://github.com/lynns-lab/homebrew-tap.git`
+once, then use `lynnswap/tap` in place of `lynns-lab/tap` in the commands below.
+
 If the Homebrew package is selected, run:
 
 ```sh

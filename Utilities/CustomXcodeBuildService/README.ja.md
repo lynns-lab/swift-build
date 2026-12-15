@@ -89,6 +89,10 @@ custom-xcode-build-service status
 
 ### Homebrew
 
+`lynnswap/tap` からインストールした場合は、手元の tap 名をそのまま使えます。
+`brew tap --custom-remote lynnswap/tap https://github.com/lynns-lab/homebrew-tap.git`
+を一度実行してから、以下のコマンドの `lynns-lab/tap` を `lynnswap/tap` に読み替えてください。
+
 Homebrew 版を選択している場合は、次を実行します。
 
 ```sh
