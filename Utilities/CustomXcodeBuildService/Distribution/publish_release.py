@@ -33,7 +33,7 @@ def verify_assets(root, tag, checksums_sha256=None, target=None):
     if manifest["version"] != tag or (target and manifest["sourceRevision"] != target):
         raise ReleaseError("The binary archive does not describe the approved version and commit.")
 
-HOMEBREW_TAP = "lynnswap/homebrew-tap"
+HOMEBREW_TAP = "lynns-lab/homebrew-tap"
 
 
 class ReleaseError(Exception):

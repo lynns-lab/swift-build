@@ -144,7 +144,7 @@ jobs:
         with:
           client-id: ${{ vars.SOURCE_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.SOURCE_RELEASE_APP_PRIVATE_KEY }}
-          owner: lynnswap
+          owner: lynns-lab
           repositories: swift-build
           permission-contents: write
           permission-workflows: write
@@ -180,7 +180,7 @@ jobs:
         with:
           client-id: ${{ vars.TAP_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.TAP_DISPATCH_APP_PRIVATE_KEY }}
-          owner: lynnswap
+          owner: lynns-lab
           repositories: homebrew-tap
           permission-actions: write
       - name: Propose the published binary Formula

@@ -5,7 +5,7 @@
 ## Publish a release
 
 Before the first binary release, deploy the tap receiver and installation workflow
-from [homebrew-tap #47](https://github.com/lynnswap/homebrew-tap/issues/47). The
+from [homebrew-tap #47](https://github.com/lynns-lab/homebrew-tap/issues/47). The
 currently published source recipe stays in place until this repository publishes
 the binary release; its notification then proposes the replacement recipe.
 
@@ -14,7 +14,7 @@ approved release from the repository root:
 
 ```sh
 python3 Utilities/CustomXcodeBuildService/Distribution/publish_release.py start vX.Y.Z \
-  --repo lynnswap/swift-build --target FULL_COMMIT_SHA --notes-file /path/to/notes.md
+  --repo lynns-lab/swift-build --target FULL_COMMIT_SHA --notes-file /path/to/notes.md
 ```
 
 This creates or reuses the matching Draft and approved version tag, then dispatches the
@@ -24,7 +24,7 @@ Local tag pushes do not start publication.
 
 The workflow builds the approved commit once. It runs the management CLI tests,
 checks Xcode compatibility, and installs the same archive through Homebrew and
-mise on macOS 26. The mise check uses the GitHub backend with a local HTTP URL for
+mise on the GitHub-hosted `xcode-27` image. The mise check uses the GitHub backend with a local HTTP URL for
 the unpublished candidate; it does not need a public tag or change desktop settings.
 
 After these checks pass, review the Draft and artifact link in the summary and
@@ -45,7 +45,7 @@ the stable tap or replace Latest.
 
 After stable publication, the separate tap notification job requests
 `release-publish` approval before using its GitHub App key. It dispatches
-`update-formula.yml` in [lynnswap/homebrew-tap](https://github.com/lynnswap/homebrew-tap)
+`update-formula.yml` in [lynns-lab/homebrew-tap](https://github.com/lynns-lab/homebrew-tap)
 with the public version, commit, archive checksum, and recipe checksum.
 
 The tap validates the public assets and proposes the recipe update. Its CI installs

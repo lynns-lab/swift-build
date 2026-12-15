@@ -129,7 +129,7 @@ class ReleaseTests(unittest.TestCase):
     def published_source(self):
         source = FakeGitHub(draft())
         source.tag = SHA
-        source.repository = "lynnswap/swift-build"
+        source.repository = "lynns-lab/swift-build"
         self.publish(source, release.fingerprint(source.release))
         return source
 
@@ -170,10 +170,10 @@ class ReleaseTests(unittest.TestCase):
 
     def test_prereleases_and_invalid_tags_do_not_notify_the_stable_tap(self):
         github = FakeGitHub()
-        release.dispatch_tap(github, "lynnswap/swift-build", "v0.3.5-rc.1")
+        release.dispatch_tap(github, "lynns-lab/swift-build", "v0.3.5-rc.1")
         for tag in ("custom-v0.3.4", "main", "v0.3.4\n", "v0.3.4; command"):
             with self.subTest(tag=tag), self.assertRaises(release.ReleaseError):
-                release.dispatch_tap(github, "lynnswap/swift-build", tag)
+                release.dispatch_tap(github, "lynns-lab/swift-build", tag)
         self.assertEqual(github.calls, [])
 
     def test_failed_notification_preserves_the_public_release_without_retrying(self):

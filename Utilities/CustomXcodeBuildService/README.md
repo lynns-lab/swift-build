@@ -3,9 +3,9 @@
 [日本語](README.ja.md)
 
 Custom Xcode Build Service switches Xcode's build service to the Swift Build built
-from this fork, [lynnswap/swift-build](https://github.com/lynnswap/swift-build). It
+from this fork, [lynns-lab/swift-build](https://github.com/lynns-lab/swift-build). It
 gives Xcode fixes and features that its bundled service does not have yet. See
-[Releases](https://github.com/lynnswap/swift-build/releases) for the changes in
+[Releases](https://github.com/lynns-lab/swift-build/releases) for the changes in
 each version.
 
 You switch with the `custom-xcode-build-service` command. The selection applies to
@@ -15,7 +15,7 @@ environments, and stays after you log in again. Xcode itself is not modified.
 Requirements:
 
 - An Apple silicon Mac with macOS 26 or later
-- Xcode (tested with Xcode 26, Xcode 27, and the latest beta)
+- Xcode (CI tests Xcode 27 releases and the latest installed Xcode 27 beta)
 
 Ways to get it:
 
@@ -30,13 +30,13 @@ Ways to get it:
 1. Install the package.
 
    ```sh
-   brew install lynnswap/tap/custom-xcode-build-service
+   brew install lynns-lab/tap/custom-xcode-build-service
    ```
 
 2. Select the Homebrew package.
 
    ```sh
-   "$(brew --prefix lynnswap/tap/custom-xcode-build-service)/bin/custom-xcode-build-service" use custom
+   "$(brew --prefix lynns-lab/tap/custom-xcode-build-service)/bin/custom-xcode-build-service" use custom
    ```
 
 3. Restart Xcode, Xcode Service (for MCP), terminals, and AI agents.
@@ -48,18 +48,18 @@ same archive. Run the commands in the project directory (tested with mise
 2026.10.3).
 
 1. Add the tool to `mise.toml`. `X.Y.Z` is a
-   [release](https://github.com/lynnswap/swift-build/releases) version without the
+   [release](https://github.com/lynns-lab/swift-build/releases) version without the
    leading `v`.
 
    ```toml
    [tools]
-   "github:lynnswap/swift-build" = "X.Y.Z"
+   "github:lynns-lab/swift-build" = "X.Y.Z"
    ```
 
 2. Create `mise.lock`.
 
    ```sh
-   mise lock --platform macos-arm64 github:lynnswap/swift-build
+   mise lock --platform macos-arm64 github:lynns-lab/swift-build
    ```
 
    Check that the new entry has `provenance = "github-attestations"`. If it
@@ -69,7 +69,7 @@ same archive. Run the commands in the project directory (tested with mise
 3. Install and select it.
 
    ```sh
-   mise install --locked github:lynnswap/swift-build
+   mise install --locked github:lynns-lab/swift-build
    mise exec -- custom-xcode-build-service use custom
    ```
 
@@ -120,11 +120,14 @@ interrupted.
 
 ### Homebrew
 
+For an existing installation, run `brew update` and check
+`brew list --formula --full-name`. If it still lists
+`lynnswap/tap/custom-xcode-build-service`, use `lynnswap/tap` in the commands below.
+
 If the Homebrew package is selected, run:
 
 ```sh
-brew update
-brew upgrade lynnswap/tap/custom-xcode-build-service
+brew upgrade lynns-lab/tap/custom-xcode-build-service
 custom-xcode-build-service reload
 ```
 
@@ -132,18 +135,20 @@ To switch to the Homebrew package from another package, run this instead of the
 last line:
 
 ```sh
-"$(brew --prefix lynnswap/tap/custom-xcode-build-service)/bin/custom-xcode-build-service" use custom --reload
+"$(brew --prefix lynns-lab/tap/custom-xcode-build-service)/bin/custom-xcode-build-service" use custom --reload
 ```
 
 ### mise
 
-1. Change the version in `mise.toml`.
-2. Run `mise lock --platform macos-arm64 github:lynnswap/swift-build`, and check
+1. Change the version in `mise.toml`. If the tool key is
+   `github:lynnswap/swift-build`, rename it to `github:lynns-lab/swift-build`
+   before regenerating the lockfile.
+2. Run `mise lock --platform macos-arm64 github:lynns-lab/swift-build`, and check
    the entry as you did when installing.
 3. Install and select it.
 
    ```sh
-   mise install --locked github:lynnswap/swift-build
+   mise install --locked github:lynns-lab/swift-build
    mise exec -- custom-xcode-build-service use custom --reload
    ```
 
@@ -201,7 +206,7 @@ it printed no longer appear in `status`, delete the local build directories.
 
 ```sh
 # Homebrew
-"$(brew --prefix lynnswap/tap/custom-xcode-build-service)/bin/custom-xcode-build-service" use custom --reload
+"$(brew --prefix lynns-lab/tap/custom-xcode-build-service)/bin/custom-xcode-build-service" use custom --reload
 
 # mise (in the project directory)
 mise exec -- custom-xcode-build-service use custom --reload
@@ -231,8 +236,8 @@ stays installed.
 3. Remove the package. If you remove it before step 2, Xcode cannot start the
    custom service.
    - Homebrew: `brew uninstall custom-xcode-build-service`
-   - mise: `mise uninstall github:lynnswap/swift-build@X.Y.Z`. To remove the tool
-     from the project too, run `mise unuse github:lynnswap/swift-build` and
+   - mise: `mise uninstall github:lynns-lab/swift-build@X.Y.Z`. To remove the tool
+     from the project too, run `mise unuse github:lynns-lab/swift-build` and
      `mise lock`, then commit.
    - Local build: delete the build directory.
 4. Restart terminals and AI agents.

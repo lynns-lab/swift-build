@@ -11,7 +11,7 @@
 ##
 ##===----------------------------------------------------------------------===##
 
-"""Verify the release with stable Xcodes and the latest beta installed on this host."""
+"""Verify the release with stable Xcode 27 builds and the latest Xcode 27 beta installed on this host."""
 
 import argparse
 import os
@@ -31,7 +31,7 @@ def discover(applications):
         with version_file.open("rb") as stream:
             version = plistlib.load(stream)
         number = version["CFBundleShortVersionString"]
-        if int(number.split(".")[0]) not in (26, 27):
+        if int(number.split(".")[0]) != 27:
             continue
         with (application / "Contents/Resources/LicenseInfo.plist").open("rb") as stream:
             license_info = plistlib.load(stream)
@@ -63,7 +63,7 @@ def select(installations):
     if betas:
         selected.append(max(betas, key=version_key))
     if not selected:
-        raise ValueError("No installed Xcode 26 or 27 was found on this host.")
+        raise ValueError("No installed Xcode 27 was found on this host.")
     return selected
 
 

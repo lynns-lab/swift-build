@@ -132,7 +132,7 @@ because the check is turned off in its settings. In that case, compare
 the archive from the release and check it with GitHub CLI:
 
 ```sh
-gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R lynnswap/swift-build
+gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R lynns-lab/swift-build
 ```
 
 ## Local build options and checks
@@ -204,7 +204,7 @@ uses its own engine for these commands. Use one of these paths as `<package>`:
 - Local build: `/path/to/build/payload`, where `/path/to/build` is the output
   directory of `release.py build`
 - Homebrew: `$(brew --prefix custom-xcode-build-service)/libexec`
-- mise: the directory that `mise where github:lynnswap/swift-build` prints
+- mise: the directory that `mise where github:lynns-lab/swift-build` prints
 
 `brew test custom-xcode-build-service` checks only the version and help output.
 Xcode's package manifest loader needs its own sandbox, so the Xcode integration
@@ -223,7 +223,7 @@ release directory:
 | Command | What it checks |
 | --- | --- |
 | `release.py verify --release-dir /path/to/release` | Checksums, archive layout, signatures, and smoke tests with the selected Xcode |
-| `verify_xcodes.py --release-dir /path/to/release` | The same checks with each Xcode 26 and 27 release in `/Applications` and the latest beta |
+| `verify_xcodes.py --release-dir /path/to/release` | The same checks with each Xcode 27 release in `/Applications` and the latest installed Xcode 27 beta |
 | `test-homebrew.sh /path/to/release` | Installs the archive with Homebrew, then runs `verify-payload`. It refuses to run if the package is already installed. |
 | `test-mise.py /path/to/release` | Installs the archive with mise in temporary directories, then runs `verify-payload` |
 
@@ -232,6 +232,8 @@ their child processes.
 
 The service's dependencies are pinned in `Distribution/ServiceDependencies.resolved`.
 
-CI builds one archive on the `xcode-27` runner for each pull request and release.
-It tests that archive with Xcode 26, Xcode 27, and the latest beta on the
-`macos-26` and `xcode-27` runners, and installs it with Homebrew and mise.
+CI builds one archive per run. In this fork, pull requests and manual checks
+use a disposable `xcode-runnerkit-public` VM. Release builds use `xcode-27`.
+The `xcode-27` runner checks the archive with each installed Xcode 27 release
+and the latest installed Xcode 27 beta. Separate jobs on the same image
+verify installation with Homebrew and mise.
