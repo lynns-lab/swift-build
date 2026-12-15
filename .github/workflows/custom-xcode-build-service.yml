@@ -49,8 +49,9 @@ jobs:
   build:
     name: Build service and test selection CLI
     # Build once, then exercise this same artifact with each client Xcode.
-    # https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
+          !inputs.revision && 'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 180
     outputs:
       artifact_id: ${{ steps.binary.outputs.artifact-id }}
