@@ -137,7 +137,9 @@ last line:
 
 ### mise
 
-1. Change the version in `mise.toml`.
+1. Change the version in `mise.toml`. If the tool key is
+   `github:lynnswap/swift-build`, rename it to `github:lynns-lab/swift-build`
+   before regenerating the lockfile.
 2. Run `mise lock --platform macos-arm64 github:lynns-lab/swift-build`, and check
    the entry as you did when installing.
 3. Install and select it.

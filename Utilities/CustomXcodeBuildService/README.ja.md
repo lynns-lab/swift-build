@@ -105,7 +105,7 @@ custom-xcode-build-service reload
 
 ### mise
 
-1. `mise.toml` のバージョンを変えます。
+1. `mise.toml` のバージョンを変えます。ツールのキーが `github:lynnswap/swift-build` なら、`mise.lock` を更新する前に `github:lynns-lab/swift-build` に変更します。
 2. `mise lock --platform macos-arm64 github:lynns-lab/swift-build` を実行し、インストールのときと同じように確認します。
 3. インストールして選択します。
 
