@@ -37,7 +37,7 @@ def main():
         # The explicit candidate URL exercises the real GitHub backend before publication.
         url = f"http://127.0.0.1:{server.server_port}/{archive.name}"
         (root / "mise.toml").write_text(
-            '[tools."github:lynnswap/swift-build"]\n'
+            '[tools."github:lynns-lab/swift-build"]\n'
             f'version = {json.dumps(manifest["version"].removeprefix("v"))}\n'
             'bin_path = "bin"\nstrip_components = 0\n'
             f'checksum = "sha256:{digest}"\n'
@@ -55,7 +55,7 @@ def main():
             version = mise("exec", "--", "custom-xcode-build-service", "--version", capture=True).stdout.strip()
             if version != manifest["version"]:
                 raise ValueError(f"mise installed {version!r}; expected {manifest['version']!r}.")
-            payload = Path(mise("where", "github:lynnswap/swift-build", capture=True).stdout.strip())
+            payload = Path(mise("where", "github:lynns-lab/swift-build", capture=True).stdout.strip())
             release.verify_payload(argparse.Namespace(
                 payload=payload, disable_sandbox=False, skip_xcode_package_tests=False,
                 fixture_dir=release.REPOSITORY_ROOT / "Tests/SwiftBuildTests/TestData/CommandLineTool",

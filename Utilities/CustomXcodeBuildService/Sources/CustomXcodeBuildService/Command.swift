@@ -44,7 +44,7 @@ enum Command: Equatable {
     }
 
     static let helpText = """
-    Select the custom Xcode build service from lynnswap/swift-build.
+    Select the custom Xcode build service from lynns-lab/swift-build.
 
     Usage:
       custom-xcode-build-service use custom [--reload]
@@ -57,10 +57,10 @@ enum Command: Equatable {
 
     Homebrew and mise install the CLI and service together.
     Homebrew:
-      brew install lynnswap/tap/custom-xcode-build-service
+      brew install lynns-lab/tap/custom-xcode-build-service
 
     mise (use the version pinned in your project's mise.toml and mise.lock):
-      mise install --locked github:lynnswap/swift-build
+      mise install --locked github:lynns-lab/swift-build
       mise exec -- custom-xcode-build-service use custom
 
     Invoke the CLI from the package you want to select.

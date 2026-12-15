@@ -132,7 +132,7 @@ because the check is turned off in its settings. In that case, compare
 the archive from the release and check it with GitHub CLI:
 
 ```sh
-gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R lynnswap/swift-build
+gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R lynns-lab/swift-build
 ```
 
 ## Local build options and checks
@@ -204,7 +204,7 @@ uses its own engine for these commands. Use one of these paths as `<package>`:
 - Local build: `/path/to/build/payload`, where `/path/to/build` is the output
   directory of `release.py build`
 - Homebrew: `$(brew --prefix custom-xcode-build-service)/libexec`
-- mise: the directory that `mise where github:lynnswap/swift-build` prints
+- mise: the directory that `mise where github:lynns-lab/swift-build` prints
 
 `brew test custom-xcode-build-service` checks only the version and help output.
 Xcode's package manifest loader needs its own sandbox, so the Xcode integration

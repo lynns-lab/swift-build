@@ -80,7 +80,7 @@ Selected custom package: v0.0.0-local (/Users/you/Library/Developer/CustomXcodeB
 `mise lock` が項目を作るとき、mise はアーカイブをリリースの GitHub attestation と照合し、`provenance = "github-attestations"` を記録します。GitHub attestation は、アーカイブがこのリポジトリのリリースのものであることを示す、GitHub の署名付きの記録です。項目にこの行がない場合、mise は照合していません（mise の設定で照合を無効にしている場合など）。その場合は、`checksum` をリリースの `SHA256SUMS.txt` にあるアーカイブの値と比べるか、リリースからアーカイブをダウンロードして GitHub CLI で確かめます。
 
 ```sh
-gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R lynnswap/swift-build
+gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R lynns-lab/swift-build
 ```
 
 ## ローカルビルドのオプションと動作確認
@@ -139,7 +139,7 @@ python3 -m unittest discover -s Utilities/CustomXcodeBuildService/Distribution/t
 
 - ローカルビルド: `/path/to/build/payload`（`/path/to/build` は `release.py build` の出力先）
 - Homebrew: `$(brew --prefix custom-xcode-build-service)/libexec`
-- mise: `mise where github:lynnswap/swift-build` が表示するディレクトリ
+- mise: `mise where github:lynns-lab/swift-build` が表示するディレクトリ
 
 `brew test custom-xcode-build-service` が確認するのは、バージョンとヘルプの出力だけです。Xcode がパッケージのマニフェストを読み込むには専用のサンドボックスが必要なので、Xcode との結合テストは Homebrew のテスト用サンドボックスの外で、`verify-payload` が実行します。
 

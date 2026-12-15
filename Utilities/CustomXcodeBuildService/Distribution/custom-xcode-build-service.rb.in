@@ -1,7 +1,7 @@
 class CustomXcodeBuildService < Formula
   desc "Select a custom Swift Build service for Xcode"
-  homepage "https://github.com/lynnswap/swift-build"
-  url "https://github.com/lynnswap/swift-build/releases/download/v@VERSION@/custom-xcode-build-service-darwin-arm64.tar.gz"
+  homepage "https://github.com/lynns-lab/swift-build"
+  url "https://github.com/lynns-lab/swift-build/releases/download/v@VERSION@/custom-xcode-build-service-darwin-arm64.tar.gz"
   version "@VERSION@"
   sha256 "@SHA256@"
   license "Apache-2.0" => { with: "Swift-exception" }
