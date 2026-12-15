@@ -24,7 +24,7 @@ Local tag pushes do not start publication.
 
 The workflow builds the approved commit once. It runs the management CLI tests,
 checks Xcode compatibility, and installs the same archive through Homebrew and
-mise on macOS 26. The mise check uses the GitHub backend with a local HTTP URL for
+mise on the GitHub-hosted `xcode-27` image. The mise check uses the GitHub backend with a local HTTP URL for
 the unpublished candidate; it does not need a public tag or change desktop settings.
 
 After these checks pass, review the Draft and artifact link in the summary and

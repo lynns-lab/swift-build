@@ -15,7 +15,7 @@ environments, and stays after you log in again. Xcode itself is not modified.
 Requirements:
 
 - An Apple silicon Mac with macOS 26 or later
-- Xcode (tested with Xcode 26, Xcode 27, and the latest beta)
+- Xcode (CI tests Xcode 27 releases and the latest installed Xcode 27 beta)
 
 Ways to get it:
 

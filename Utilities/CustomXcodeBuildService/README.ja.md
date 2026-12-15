@@ -9,7 +9,7 @@ Xcode のビルドサービスを、このフォーク（[lynns-lab/swift-build]
 動作環境:
 
 - macOS 26 以降の Apple Silicon 搭載 Mac
-- Xcode（Xcode 26・27 と最新のベータ版で動作を確認）
+- Xcode（CI では Xcode 27 の各リリース版と、インストール済みの最新の Xcode 27 ベータ版で検証します）
 
 入手方法:
 

@@ -155,7 +155,7 @@ python3 Utilities/CustomXcodeBuildService/Distribution/release.py package \
 | コマンド | 確認する内容 |
 | --- | --- |
 | `release.py verify --release-dir /path/to/release` | 選択中の Xcode で、チェックサム、アーカイブの構成、署名を確認し、スモークテストを実行する |
-| `verify_xcodes.py --release-dir /path/to/release` | 同じ確認を、`/Applications` にある Xcode 26・27 の各リリース版と最新のベータ版で実行する |
+| `verify_xcodes.py --release-dir /path/to/release` | 同じ確認を、`/Applications` にある Xcode 27 の各リリース版と最新の Xcode 27 ベータ版で実行する |
 | `test-homebrew.sh /path/to/release` | Homebrew でアーカイブをインストールし、`verify-payload` を実行する。パッケージがインストール済みの場合は実行しない |
 | `test-mise.py /path/to/release` | 一時ディレクトリを使って mise でアーカイブをインストールし、`verify-payload` を実行する |
 
@@ -163,4 +163,4 @@ python3 Utilities/CustomXcodeBuildService/Distribution/release.py package \
 
 サービスが依存するパッケージのバージョンは、`Distribution/ServiceDependencies.resolved` で固定しています。
 
-この fork の CI では、プルリクエストと手動検証にジョブごとに作成される `xcode-runnerkit-public` の VM を使い、リリースには `xcode-27` を使います。各実行でアーカイブを 1 つビルドします。そのアーカイブを、`macos-26` と `xcode-27` のランナーで Xcode 26、Xcode 27、最新のベータ版と組み合わせてテストします。Homebrew と mise でインストールできることも確かめます。
+この fork の CI では、プルリクエストと手動検証にジョブごとに作成される `xcode-runnerkit-public` の VM を使い、リリースには `xcode-27` を使います。各実行でアーカイブを 1 つビルドします。`xcode-27` ランナーにある Xcode 27 の各リリース版と最新の Xcode 27 ベータ版で、そのアーカイブを検証します。同じイメージで Homebrew と mise からインストールできることも確かめます。

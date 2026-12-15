@@ -223,7 +223,7 @@ release directory:
 | Command | What it checks |
 | --- | --- |
 | `release.py verify --release-dir /path/to/release` | Checksums, archive layout, signatures, and smoke tests with the selected Xcode |
-| `verify_xcodes.py --release-dir /path/to/release` | The same checks with each Xcode 26 and 27 release in `/Applications` and the latest beta |
+| `verify_xcodes.py --release-dir /path/to/release` | The same checks with each Xcode 27 release in `/Applications` and the latest installed Xcode 27 beta |
 | `test-homebrew.sh /path/to/release` | Installs the archive with Homebrew, then runs `verify-payload`. It refuses to run if the package is already installed. |
 | `test-mise.py /path/to/release` | Installs the archive with mise in temporary directories, then runs `verify-payload` |
 
@@ -234,5 +234,6 @@ The service's dependencies are pinned in `Distribution/ServiceDependencies.resol
 
 CI builds one archive per run. In this fork, pull requests and manual checks
 use a disposable `xcode-runnerkit-public` VM. Release builds use `xcode-27`.
-CI tests that archive with Xcode 26, Xcode 27, and the latest beta on the
-`macos-26` and `xcode-27` runners, and installs it with Homebrew and mise.
+The `xcode-27` runner checks the archive with each installed Xcode 27 release
+and the latest installed Xcode 27 beta. Separate jobs on the same image
+verify installation with Homebrew and mise.
