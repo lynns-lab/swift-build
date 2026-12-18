@@ -51,7 +51,7 @@ jobs:
     # Build once, then exercise this same artifact with each client Xcode.
     runs-on: >-
       ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
-          !inputs.revision && 'xcode-runnerkit-public' || 'xcode-27' }}
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 180
     outputs:
       artifact_id: ${{ steps.binary.outputs.artifact-id }}
@@ -161,7 +161,7 @@ jobs:
     name: Required distribution checks
     needs: [build, compatibility, installation]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: xcode-runnerkit-public
     timeout-minutes: 5
     steps:
       - name: Require build, compatibility, and both installation paths
