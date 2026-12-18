@@ -119,7 +119,10 @@ jobs:
   installation:
     name: Install with ${{ matrix.manager }}
     needs: build
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ matrix.manager == 'mise' &&
+          github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

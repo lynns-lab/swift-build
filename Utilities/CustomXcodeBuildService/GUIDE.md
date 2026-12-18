@@ -235,5 +235,6 @@ The service's dependencies are pinned in `Distribution/ServiceDependencies.resol
 CI builds one archive per run. In this fork, pull requests, manual checks
 and release builds use a disposable `xcode-runnerkit-public` VM.
 The `xcode-27` runner checks the archive with each installed Xcode 27 release
-and the latest installed Xcode 27 beta. Separate jobs on the same image
-verify installation with Homebrew and mise.
+and the latest installed Xcode 27 beta. Homebrew installation runs on that
+image. A separate disposable VM installs the same archive with mise from
+a local HTTP server.
