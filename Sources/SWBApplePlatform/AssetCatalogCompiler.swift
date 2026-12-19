@@ -327,18 +327,8 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
                 let action: (any PlannedTaskAction)?
                 if let deferredAction = delegate.taskActionCreationDelegate.createDeferredExecutionTaskActionIfRequested(userPreferences: cbc.producer.userPreferences) {
                     action = deferredAction
-                } else if cbc.scope.evaluate(BuiltinMacros.ENABLE_GENERIC_TASK_CACHING), let casOptions = try? CASOptions.create(cbc.scope, .generic) {
-                    action = delegate.taskActionCreationDelegate.createGenericCachingTaskAction(
-                        enableCacheDebuggingRemarks: cbc.scope.evaluate(BuiltinMacros.GENERIC_TASK_CACHE_ENABLE_DIAGNOSTIC_REMARKS),
-                        enableTaskSandboxEnforcement: !cbc.scope.evaluate(BuiltinMacros.DISABLE_TASK_SANDBOXING),
-                        sandboxDirectory: cbc.scope.evaluate(BuiltinMacros.TEMP_SANDBOX_DIR),
-                        preserveSandboxDirectory: cbc.scope.evaluate(BuiltinMacros.GENERIC_TASK_CACHE_PRESERVE_SANDBOX_DIR),
-                        extraSandboxSubdirectories: [],
-                        developerDirectory: cbc.scope.evaluate(BuiltinMacros.DEVELOPER_DIR),
-                        casOptions: casOptions
-                    )
                 } else {
-                    action = nil
+                    action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING)
                 }
 
                 // Note that if one invocation of actool spins up a shared instance of ibtoold, it may not have the required sandbox permissions to write to the required locations for another invocation of actool. rdar://105753069
@@ -388,18 +378,8 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
             let action: (any PlannedTaskAction)?
             if let deferredAction = delegate.taskActionCreationDelegate.createDeferredExecutionTaskActionIfRequested(userPreferences: cbc.producer.userPreferences) {
                 action = deferredAction
-            } else if cbc.scope.evaluate(BuiltinMacros.ENABLE_GENERIC_TASK_CACHING), let casOptions = try? CASOptions.create(cbc.scope, .generic) {
-                action = delegate.taskActionCreationDelegate.createGenericCachingTaskAction(
-                    enableCacheDebuggingRemarks: cbc.scope.evaluate(BuiltinMacros.GENERIC_TASK_CACHE_ENABLE_DIAGNOSTIC_REMARKS),
-                    enableTaskSandboxEnforcement: !cbc.scope.evaluate(BuiltinMacros.DISABLE_TASK_SANDBOXING),
-                    sandboxDirectory: cbc.scope.evaluate(BuiltinMacros.TEMP_SANDBOX_DIR),
-                    preserveSandboxDirectory: cbc.scope.evaluate(BuiltinMacros.GENERIC_TASK_CACHE_PRESERVE_SANDBOX_DIR),
-                    extraSandboxSubdirectories: [Path("outputs/0/\(overrideDir.basename)")],
-                    developerDirectory: cbc.scope.evaluate(BuiltinMacros.DEVELOPER_DIR),
-                    casOptions: casOptions
-                )
             } else {
-                action = nil
+                action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING, extraSandboxSubdirectories: [Path("outputs/0/\(overrideDir.basename)")])
             }
 
             delegate.createTask(
@@ -439,7 +419,7 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
 
                 let signaturePath = cbc.scope.evaluate(BuiltinMacros.TARGET_TEMP_DIR).join("assetcatalog_signature")
 
-                delegate.createTask(type: self, ruleInfo: ["LinkAssetCatalogSignature"], commandLine: ["builtin-linkAssetCatalogSignature", signaturePath.str], environment: EnvironmentBindings(), workingDirectory: cbc.producer.defaultWorkingDirectory, inputs: [], outputs: [signaturePath], action: delegate.taskActionCreationDelegate.createLinkAssetCatalogTaskAction(), enableSandboxing: false, alwaysExecuteTask: true, showInLog: false)
+                delegate.createTask(type: self, ruleInfo: ["LinkAssetCatalogSignature"], commandLine: ["builtin-linkAssetCatalogSignature", signaturePath.str], environment: EnvironmentBindings(), workingDirectory: cbc.producer.defaultWorkingDirectory, inputs: [], outputs: [signaturePath], action: delegate.taskActionCreationDelegate.createLinkAssetCatalogTaskAction(), enableSandboxing: false, showInLog: false)
 
             guard let plistOutputPath = await additionalEvaluatedOutputs(cbc, delegate).generatedInfoPlistContent else {
                 delegate.error("Unable to determine output path for asset catalog Info.plist content")
@@ -471,6 +451,7 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
     }
 
     public override func discoveredCommandLineToolSpecInfo(_ producer: any CommandProducer, _ scope: MacroEvaluationScope, _ delegate: any CoreClientTargetDiagnosticProducingDelegate) async -> (any DiscoveredCommandLineToolSpecInfo)? {
+        guard buildOptionsDependOnDiscoveredToolInfo(producer) else { return nil }
         do {
             return try await discoveredIbtoolToolInfo(producer, delegate, at: self.resolveExecutablePath(producer, scope.actoolExecutablePath()))
         } catch {
@@ -480,7 +461,7 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
     }
 
     override public func environmentFromSpec(_ cbc: CommandBuildContext, _ delegate: any DiagnosticProducingDelegate, lookup: ((MacroDeclaration) -> MacroExpression?)? = nil) -> [(String, String)] {
-        let cachingEnabled = cbc.scope.evaluate(BuiltinMacros.ENABLE_GENERIC_TASK_CACHING)
+        let cachingEnabled = cbc.scope.evaluate(BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING)
 
         var environment: [(String, String)] = super.environmentFromSpec(cbc, delegate)
         if cachingEnabled {

@@ -1,5 +1,5 @@
 {
-  "originHash" : "510ea64fdf0aed37fbc4f3313d8206017189b3625f4e939784ce3ad1e5fe1b43",
+  "originHash" : "3750736788c22f506003961da9ecd65ea5ddedf09b94d65cefb5d6d8d5f41582",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-driver.git",
       "state" : {
-        "branch" : "main",
-        "revision" : "e8eff1e4bbd2238a4c9addc84264c3317026ef90"
+        "branch" : "release/6.5.x",
+        "revision" : "2b69601a99904b8ebd3eb5a76310405585c7bc38"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-llbuild.git",
       "state" : {
-        "branch" : "main",
-        "revision" : "082a80d73c7acc76020c0619981af8eca8122d82"
+        "branch" : "release/6.5.x",
+        "revision" : "520cf2ade8b8805ca6e9a72dcf91bda49272d9ae"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-tools-protocols.git",
       "state" : {
-        "branch" : "main",
-        "revision" : "e8e645bb9c948ff28b957a3a819934322fe5f37f"
+        "branch" : "release/6.5.x",
+        "revision" : "dee74a697fcca1830cf47426b187356b8c3cb702"
       }
     },
     {
@@ -69,7 +69,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-tools-support-core.git",
       "state" : {
-        "branch" : "main",
+        "branch" : "release/6.5.x",
         "revision" : "7b9e1dfb908da2ef952159ddf3cbda353f748510"
       }
     }

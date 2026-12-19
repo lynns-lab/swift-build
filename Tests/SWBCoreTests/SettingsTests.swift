@@ -1041,8 +1041,8 @@ import SWBTestSupport
             return [settings.globalScope.evaluate(BuiltinMacros.INDEX_MODULES_PRUNE_INTERVAL), settings.globalScope.evaluate(BuiltinMacros.INDEX_MODULES_PRUNE_AFTER)]
         }
 
-        // The index module cache is pruned on the regular schedule by default.
-        #expect(indexModulesPruneSettings(configuration: "Debug") == ["86400", "345600"])
+        // The index module cache is pruned more aggressively than the regular schedule by default.
+        #expect(indexModulesPruneSettings(configuration: "Debug") == ["3600", "28800"])
         #expect(indexModulesPruneSettings(configuration: "CustomRegularSchedule") == ["60", "120"])
     }
 
@@ -1117,7 +1117,7 @@ import SWBTestSupport
         // due to the registration of temporary SDKs in this test case.
         let core = try await Self.makeCore(simulatedInferiorProductsPath: simulatedInferiorProductsPath())
 
-        let macosx = try #require(core.platformRegistry.lookup(name: "macosx"), "could not load macosx platform")
+        _ = try #require(core.platformRegistry.lookup(name: "macosx"), "could not load macosx platform")
 
         // Construct the test project.
         let testWorkspace = TestWorkspace("Workspace",
@@ -1136,8 +1136,6 @@ import SWBTestSupport
                                                                                       ),
                                                                  ])
                                           ])
-        let context = try await contextForTestData(testWorkspace, core: core)
-        let buildRequestContext = BuildRequestContext(workspaceContext: context)
 
         // Create multiple SDKs
         try await withTemporaryDirectory { sdksDirPath in
@@ -1177,37 +1175,12 @@ import SWBTestSupport
                 ])
             }
 
-            final class TestDataDelegate : SDKRegistryDelegate {
-                let namespace: MacroNamespace
-                let pluginManager: any PluginManager
-                private let _diagnosticsEngine = DiagnosticsEngine()
-                init(_ namespace: MacroNamespace, pluginManager: any PluginManager) {
-                    self.namespace = namespace
-                    self.pluginManager = pluginManager
-                }
-                var diagnosticsEngine: DiagnosticProducingDelegateProtocolPrivate<DiagnosticsEngine> {
-                    .init(_diagnosticsEngine)
-                }
-                var warnings: [(String, String)] {
-                    return _diagnosticsEngine.diagnostics.pathMessageTuples(.warning)
-                }
-                var errors: [(String, String)] {
-                    return _diagnosticsEngine.diagnostics.pathMessageTuples(.error)
-                }
-                var platformRegistry: PlatformRegistry? {
-                    nil
-                }
+            // Make the SDKs available through the workspace's overriding SDKs directory.
+            let context = try await contextForTestData(testWorkspace, core: core, environment: ["XCODE_OVERRIDING_SDKS_DIRECTORY": sdksDirPath.str])
+            let buildRequestContext = BuildRequestContext(workspaceContext: context)
+            for name in ["macosx11.1.2", "macosx10.15.4", "watchos8.1.2"] {
+                #expect(try context.sdkRegistry.lookup(name, activeRunDestination: nil) != nil, "could not find SDK '\(name)'")
             }
-
-            // Need to make sure we use a consistent namespace here because the macro table expects the same namespace
-            let delegate = TestDataDelegate(context.workspace.userNamespace, pluginManager: try await getCore().pluginManager)
-            let sdkRegistry = SDKRegistry(delegate: delegate, searchPaths: [(sdksDirPath, macosx)], type: .builtin, hostOperatingSystem: try await getCore().hostOperatingSystem)
-
-            // Needed as otherwise the extendedInfo isn't loaded and the DefaultSettingsTable! unwrap fails
-            sdkRegistry.loadExtendedInfo(context.workspace.userNamespace)
-
-            #expect(delegate.errors.map { "\($0): \($1)" } == [])
-            #expect(delegate.warnings.map { "\($0): \($1)" } == [])
 
             let testProject = context.workspace.projects[0]
             let testTarget = testProject.targets[0]
@@ -1215,7 +1188,7 @@ import SWBTestSupport
             // Check the values for modern macOS (v11+)
             do {
                 let parameters = BuildParameters(action: .build, configuration: "Debug", activeRunDestination: .macOS, overrides: ["SDKROOT": "macosx11.1.2"])
-                let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget, sdkRegistry: sdkRegistry)
+                let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget)
 
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MAJOR)?.expression.stringRep == "110000")
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MINOR)?.expression.stringRep == "110100")
@@ -1225,7 +1198,7 @@ import SWBTestSupport
             // Check the values for legacy macOS (v10.x)
             do {
                 let parameters = BuildParameters(action: .build, configuration: "Debug", activeRunDestination: .macOS, overrides: ["SDKROOT": "macosx10.15.4"])
-                let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget, sdkRegistry: sdkRegistry)
+                let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget)
 
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MAJOR)?.expression.stringRep == "101500")
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MINOR)?.expression.stringRep == "1504")
@@ -1235,7 +1208,7 @@ import SWBTestSupport
             // Check the values for non-macOS platforms, demonstrating that the SDK_VERSION_* family of macros _don't_ include a leading zero for major versions < 10.
             do {
                 let parameters = BuildParameters(action: .build, configuration: "Debug", activeRunDestination: .watchOS, overrides: ["SDKROOT": "watchos8.1.2"])
-                let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget, sdkRegistry: sdkRegistry)
+                let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget)
 
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MAJOR)?.expression.stringRep == "80000")
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MINOR)?.expression.stringRep == "80100")
@@ -2905,6 +2878,75 @@ import SWBTestSupport
         }
     }
 
+    /// A primary toolchain without a Swift compiler must not decide which Swift Testing macro plugin is loaded.
+    @Test(.requireSDKs(.macOS))
+    func testingPluginFlagsSkipToolchainWithoutSwiftCompiler() async throws {
+        let fs = localFS
+        try await withTemporaryDirectory(fs: fs) { toolchainsDir in
+            try await withEnvironment([.externalToolchainsDir: toolchainsDir.str]) {
+                let metalToolchain = toolchainsDir.join("Metal.xctoolchain")
+                try fs.createDirectory(metalToolchain.join("usr/bin"), recursive: true)
+                try fs.write(metalToolchain.join("usr/bin/metal"), contents: "")
+                try await fs.writePlist(metalToolchain.join("Info.plist"), .plDict(["Identifier": "com.apple.dt.toolchain.Metal.test"]))
+
+                let ossToolchain = toolchainsDir.join("org.swift.testoss.xctoolchain")
+                try fs.createDirectory(ossToolchain.join("usr/bin"), recursive: true)
+                try fs.write(ossToolchain.join("usr/bin/swiftc"), contents: "")
+                try fs.createDirectory(ossToolchain.join("usr/lib/swift/macosx/testing"), recursive: true)
+                try await fs.writePlist(ossToolchain.join("Info.plist"), .plDict(["Identifier": "org.swift.testoss"]))
+
+                // Only load the platforms this test needs, so no other plugin's settings extension supplies the plugin flags.
+                let core = try await Self.makeCore(pluginLoadingFilter: { ["com.apple.dt.SWBApplePlatformPlugin", "com.apple.dt.SWBUniversalPlatformPlugin"].contains($0) })
+                let defaultToolchain = try #require(core.toolchainRegistry.defaultToolchain)
+
+                let testWorkspace = try TestWorkspace(
+                    "Workspace",
+                    projects: [
+                        TestProject(
+                            "aProject",
+                            groupTree: TestGroup("SomeFiles", children: []),
+                            targets: [
+                                TestStandardTarget(
+                                    "Target1",
+                                    type: .framework,
+                                    buildConfigurations: [
+                                        TestBuildConfiguration("Debug", buildSettings: [
+                                            "SDKROOT": "macosx",
+                                            "ENABLE_TESTING_SEARCH_PATHS": "YES",
+                                        ])
+                                    ]
+                                )
+                            ]
+                        )
+                    ]
+                ).load(core)
+                let context = try await contextForTestData(testWorkspace, core: core, fs: fs)
+                let buildRequestContext = BuildRequestContext(workspaceContext: context)
+                let testProject = context.workspace.projects[0]
+                let testTarget = testProject.targets[0]
+
+                func scope(toolchains: String) throws -> MacroEvaluationScope {
+                    let parameters = BuildParameters(action: .build, configuration: "Debug", overrides: ["TOOLCHAINS": toolchains])
+                    let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget)
+                    #expect(settings.errors.isEmpty)
+                    return settings.globalScope
+                }
+
+                let ossScope = try scope(toolchains: "com.apple.dt.toolchain.Metal.test org.swift.testoss $(inherited)")
+                #expect(ossScope.evaluate(BuiltinMacros.TOOLCHAIN_DIR) == metalToolchain)
+                let ossFlags = ossScope.evaluate(BuiltinMacros.OTHER_SWIFT_FLAGS)
+                #expect(ossFlags.contains("-external-plugin-path"))
+                #expect(ossFlags.contains("\(ossToolchain.str)/usr/lib/swift/host/plugins/testing#\(ossToolchain.str)/usr/bin/swift-plugin-server"))
+                #expect(!ossFlags.contains("-plugin-path"))
+                #expect(ossScope.evaluate(BuiltinMacros.TEST_LIBRARY_SEARCH_PATHS).contains(ossToolchain.join("usr/lib/swift/macosx/testing").str))
+
+                let xcodeFlags = try scope(toolchains: "com.apple.dt.toolchain.Metal.test $(inherited)").evaluate(BuiltinMacros.OTHER_SWIFT_FLAGS)
+                #expect(xcodeFlags.contains("\(defaultToolchain.path.str)/usr/lib/swift/host/plugins/testing"))
+                #expect(!xcodeFlags.contains("-external-plugin-path"))
+            }
+        }
+    }
+
     /// Checks that none of our xcspecs have conflicting tool defaults
     @Test
     func builtinSettingsNoErrors() async throws {
@@ -3229,7 +3271,7 @@ import SWBTestSupport
     @Test(.requireSDKs(.linux))
     func addRunDestinationSettingsPlatformSDKLinux() async throws {
         let core = try await getCore()
-        guard let linux = core.platformRegistry.lookup(name: "linux") else {
+        guard core.platformRegistry.lookup(name: "linux") != nil else {
             return
         }
 
@@ -3253,8 +3295,6 @@ import SWBTestSupport
                                                                                           ),
                                                                      ])
                                               ]).load(core)
-        let context = try await contextForTestData(testWorkspace)
-        let buildRequestContext = BuildRequestContext(workspaceContext: context)
 
         // Create multiple SDKs
         try await withTemporaryDirectory { sdksDirPath in
@@ -3268,38 +3308,15 @@ import SWBTestSupport
                     ],
                 ])
             }
-            final class TestDataDelegate : SDKRegistryDelegate {
-                let namespace: MacroNamespace
-                let pluginManager: any PluginManager
-                private let _diagnosticsEngine = DiagnosticsEngine()
-                init(_ namespace: MacroNamespace, pluginManager: any PluginManager) {
-                    self.namespace = namespace
-                    self.pluginManager = pluginManager
-                }
-                var diagnosticsEngine: DiagnosticProducingDelegateProtocolPrivate<DiagnosticsEngine> {
-                    .init(_diagnosticsEngine)
-                }
-                var warnings: [(String, String)] {
-                    return _diagnosticsEngine.diagnostics.pathMessageTuples(.warning)
-                }
-                var errors: [(String, String)] {
-                    return _diagnosticsEngine.diagnostics.pathMessageTuples(.error)
-                }
-                var platformRegistry: PlatformRegistry? {
-                    nil
-                }
-            }
 
-            // Need to make sure we use a consistent namespace here because the macro table expects the same namespace
-            let sdkRegistry = SDKRegistry(delegate: TestDataDelegate(testWorkspace.userNamespace, pluginManager: try await getCore().pluginManager), searchPaths: [(sdksDirPath, linux)], type: .builtin, hostOperatingSystem: try await getCore().hostOperatingSystem)
-
-            // Needed as otherwise the extendedInfo isn't loaded and the DefaultSettingsTable! unwrap fails
-            sdkRegistry.loadExtendedInfo(testWorkspace.userNamespace)
+            // Make the SDKs available through the workspace's overriding SDKs directory.
+            let context = try await contextForTestData(testWorkspace, environment: ["XCODE_OVERRIDING_SDKS_DIRECTORY": sdksDirPath.str])
+            let buildRequestContext = BuildRequestContext(workspaceContext: context)
 
             let testProject = context.workspace.projects[0]
             let testTarget = testProject.targets[0]
             let parameters = BuildParameters(action: .build, configuration: "Debug", activeRunDestination: .linux)
-            let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget, sdkRegistry: sdkRegistry)
+            let settings = Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: testTarget)
             #expect(settings.platform?.name == "linux")
             #expect(settings.sdk?.canonicalName == "linuxB")
         }
@@ -3693,10 +3710,13 @@ import SWBTestSupport
 
         #expect(!settings.globalScope.evaluate(BuiltinMacros.ENABLE_PREVIEWS))
         #expect(settings.globalScope.evaluate(BuiltinMacros.ENABLE_XOJIT_PREVIEWS))
-        #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_PATH) == "Target1.app/Target1.debug.dylib")
+        #expect(settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: "normal").evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_PATH) == "Target1.app/Target1.debug.dylib")
         #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_INSTALL_NAME) == "@rpath/Target1.debug.dylib")
         #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_MAPPED_INSTALL_NAME) == "")
-        #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_BLANK_INJECTION_DYLIB_PATH).suffix(15) == "__preview.dylib")
+        #expect(settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: "normal").evaluate(BuiltinMacros.EXECUTABLE_BLANK_INJECTION_DYLIB_PATH).suffix(15) == "__preview.dylib")
+        // The previews dylibs only exist for the normal variant; other variants (e.g. sanitized ones) must not claim the same paths.
+        #expect(settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: "asan").evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_PATH) == "")
+        #expect(settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: "asan").evaluate(BuiltinMacros.EXECUTABLE_BLANK_INJECTION_DYLIB_PATH) == "")
     }
 
     @Test(.requireSDKs(.iOS))
@@ -3739,13 +3759,13 @@ import SWBTestSupport
 
         #expect(!settings.globalScope.evaluate(BuiltinMacros.ENABLE_PREVIEWS))
         #expect(settings.globalScope.evaluate(BuiltinMacros.ENABLE_XOJIT_PREVIEWS))
-        #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_PATH) == "Target1.app/Target1.debug.dylib")
+        #expect(settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: "normal").evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_PATH) == "Target1.app/Target1.debug.dylib")
         // Should have the client name as the install name
         #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_INSTALL_NAME) == "@rpath/MyOtherClient.debug.dylib")
         // But should be mapped to the original install name
         #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_MAPPED_INSTALL_NAME) == "@rpath/Target1.debug.dylib")
         #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_MAPPED_PLATFORM) == "2")
-        #expect(settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_BLANK_INJECTION_DYLIB_PATH).suffix(15) == "__preview.dylib")
+        #expect(settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: "normal").evaluate(BuiltinMacros.EXECUTABLE_BLANK_INJECTION_DYLIB_PATH).suffix(15) == "__preview.dylib")
     }
 
     @Test(.requireSDKs(.iOS))
@@ -6580,6 +6600,172 @@ import SWBTestSupport
         #expect(info.diagnostics.count == 0)
         #expect(scope.evaluateAsString(macroB) == "from-B_xcconfig")
         #expect(scope.evaluateAsString(macroC) == "from-C_xcconfig")
+    }
+
+    /// Loads a config that includes `path`, as if it were the config at `configPath`.
+    private func loadIncluding(_ path: Path, as configPath: Path, _ buildRequestContext: BuildRequestContext, namespace: MacroNamespace, searchPaths: [Path] = []) -> MacroConfigInfo {
+        buildRequestContext.loadSettingsFromConfig(data: ByteString(encodingAsUTF8: "#include \"\(path.strWithPosixSlashes)\"\n"), path: configPath, namespace: namespace, searchPaths: searchPaths)
+    }
+
+    @Test
+    func includedConfigIsSharedByIncluders() async throws {
+        let shared = Path.root.join("tmp").join("Shared.xcconfig")
+        let context = try await setupTestingContext([
+            shared: "SHARED = shared\nSHARED_MAC[sdk=macosx*] = mac\nOVERRIDDEN = from-shared\n",
+            .root.join("tmp").join("One.xcconfig"): "OVERRIDDEN = before\n#include \"Shared.xcconfig\"\nONE = one\n",
+            .root.join("tmp").join("Two.xcconfig"): "#include \"Shared.xcconfig\"\nOVERRIDDEN = from-two\n",
+        ])
+        let buildRequestContext = BuildRequestContext(workspaceContext: context)
+        let namespace = MacroNamespace()
+        let one = loadIncluding(.root.join("tmp").join("One.xcconfig"), as: .root.join("mock").join("one"), buildRequestContext, namespace: namespace)
+        let two = loadIncluding(.root.join("tmp").join("Two.xcconfig"), as: .root.join("mock").join("two"), buildRequestContext, namespace: namespace)
+        #expect(one.diagnostics.isEmpty)
+        #expect(two.diagnostics.isEmpty)
+        #expect(one.dependencyPaths == [.root.join("mock").join("one"), .root.join("tmp").join("One.xcconfig"), shared])
+        #expect(two.dependencyPaths == [.root.join("mock").join("two"), .root.join("tmp").join("Two.xcconfig"), shared])
+
+        let sharedMacro = try #require(namespace.lookupMacroDeclaration("SHARED"))
+        let macMacro = try #require(namespace.lookupMacroDeclaration("SHARED_MAC"))
+        let overridden = try #require(namespace.lookupMacroDeclaration("OVERRIDDEN"))
+        let oneScope = MacroEvaluationScope(table: one.table)
+        let twoScope = MacroEvaluationScope(table: two.table)
+        #expect(oneScope.evaluateAsString(sharedMacro) == "shared")
+        #expect(twoScope.evaluateAsString(sharedMacro) == "shared")
+        #expect(oneScope.evaluateAsString(overridden) == "from-shared")
+        #expect(twoScope.evaluateAsString(overridden) == "from-two")
+        #expect(two.table.lookupMacro(macMacro)?.conditions?.description == one.table.lookupMacro(macMacro)?.conditions?.description)
+        #expect(two.table.location(of: sharedMacro)?.path == shared)
+        #expect(two.table.location(of: sharedMacro)?.startLine == 1)
+
+        // The second includer reuses the included file's assignments instead of parsing it again.
+        #expect(one.table.lookupMacro(sharedMacro) === two.table.lookupMacro(sharedMacro))
+    }
+
+    @Test
+    func includedConfigResolvedThroughSearchPathsIsNotSharedAcrossSearchPaths() async throws {
+        let common = Path.root.join("tmp").join("common").join("Common.xcconfig")
+        let context = try await setupTestingContext([
+            common: "#include \"Leaf.xcconfig\"\n",
+            .root.join("tmp").join("a").join("Leaf.xcconfig"): "LEAF = a\n",
+            .root.join("tmp").join("b").join("Leaf.xcconfig"): "LEAF = b\n",
+        ])
+        let buildRequestContext = BuildRequestContext(workspaceContext: context)
+        let namespace = MacroNamespace()
+        let a = loadIncluding(common, as: .root.join("mock").join("a"), buildRequestContext, namespace: namespace, searchPaths: [.root.join("tmp").join("a")])
+        let b = loadIncluding(common, as: .root.join("mock").join("b"), buildRequestContext, namespace: namespace, searchPaths: [.root.join("tmp").join("b")])
+        let a2 = loadIncluding(common, as: .root.join("mock").join("a2"), buildRequestContext, namespace: namespace, searchPaths: [.root.join("tmp").join("a")])
+        let leaf = try #require(namespace.lookupMacroDeclaration("LEAF"))
+        #expect(MacroEvaluationScope(table: a.table).evaluateAsString(leaf) == "a")
+        #expect(MacroEvaluationScope(table: b.table).evaluateAsString(leaf) == "b")
+        #expect(MacroEvaluationScope(table: a2.table).evaluateAsString(leaf) == "a")
+        #expect(b.dependencyPaths.last == .root.join("tmp").join("b").join("Leaf.xcconfig"))
+    }
+
+    @Test
+    func editedIncludedConfigIsReparsed() async throws {
+        let shared = Path.root.join("tmp").join("Shared.xcconfig")
+        let optional = Path.root.join("tmp").join("Optional.xcconfig")
+        let context = try await setupTestingContext([
+            shared: "SHARED = old\n#include? \"\(optional.strWithPosixSlashes)\"\n",
+        ])
+        let namespace = MacroNamespace()
+        let first = loadIncluding(shared, as: .root.join("mock").join("first"), BuildRequestContext(workspaceContext: context), namespace: namespace)
+        let sharedMacro = try #require(namespace.lookupMacroDeclaration("SHARED"))
+        #expect(MacroEvaluationScope(table: first.table).evaluateAsString(sharedMacro) == "old")
+        #expect(first.dependencyPaths == [.root.join("mock").join("first"), shared, optional])
+
+        try context.fs.write(optional, contents: "OPTIONAL = present\n")
+        let second = loadIncluding(shared, as: .root.join("mock").join("second"), BuildRequestContext(workspaceContext: context), namespace: namespace)
+        let optionalMacro = try #require(namespace.lookupMacroDeclaration("OPTIONAL"))
+        #expect(MacroEvaluationScope(table: second.table).evaluateAsString(optionalMacro) == "present")
+
+        try context.fs.write(shared, contents: "SHARED = new\n")
+        let third = loadIncluding(shared, as: .root.join("mock").join("third"), BuildRequestContext(workspaceContext: context), namespace: namespace)
+        #expect(MacroEvaluationScope(table: third.table).evaluateAsString(sharedMacro) == "new")
+        #expect(third.dependencyPaths == [.root.join("mock").join("third"), shared])
+    }
+
+    @Test
+    func includedConfigDiagnosticsAreReportedByEveryIncluder() async throws {
+        let bad = Path.root.join("tmp/Bad.xcconfig")
+        let context = try await setupTestingContext([
+            bad: "#include \"Missing.xcconfig\"\nBAD = 1\n",
+        ])
+        let buildRequestContext = BuildRequestContext(workspaceContext: context)
+        let namespace = MacroNamespace()
+        let one = loadIncluding(bad, as: .root.join("mock/one"), buildRequestContext, namespace: namespace)
+        let two = loadIncluding(bad, as: .root.join("mock/two"), buildRequestContext, namespace: namespace)
+        #expect(one.diagnostics.count == 1)
+        #expect(two.diagnostics.map { $0.formatLocalizedDescription(.debug) } == one.diagnostics.map { $0.formatLocalizedDescription(.debug) })
+        let badMacro = try #require(namespace.lookupMacroDeclaration("BAD"))
+        #expect(MacroEvaluationScope(table: two.table).evaluateAsString(badMacro) == "1")
+    }
+
+    @Test
+    func relativeOptionalIncludeCreatedLaterIsPickedUp() async throws {
+        let shared = Path.root.join("tmp/Shared.xcconfig")
+        let context = try await setupTestingContext([
+            shared: "SHARED = 1\n#include? \"Local.xcconfig\"\n",
+        ])
+        let namespace = MacroNamespace()
+        _ = loadIncluding(shared, as: .root.join("mock/first"), BuildRequestContext(workspaceContext: context), namespace: namespace)
+
+        try context.fs.write(.root.join("tmp/Local.xcconfig"), contents: "LOCAL = yes\n")
+        let second = loadIncluding(shared, as: .root.join("mock/second"), BuildRequestContext(workspaceContext: context), namespace: namespace)
+        let local = try #require(namespace.lookupMacroDeclaration("LOCAL"))
+        #expect(MacroEvaluationScope(table: second.table).evaluateAsString(local) == "yes")
+    }
+
+    @Test
+    func includeShadowedByAFileCreatedLaterIsReresolved() async throws {
+        let common = Path.root.join("tmp/common/Common.xcconfig")
+        let context = try await setupTestingContext([
+            common: "#include \"Leaf.xcconfig\"\n",
+            .root.join("tmp/b/Leaf.xcconfig"): "LEAF = b\n",
+        ])
+        let namespace = MacroNamespace()
+        let first = loadIncluding(common, as: .root.join("mock/first"), BuildRequestContext(workspaceContext: context), namespace: namespace, searchPaths: [.root.join("tmp/b")])
+        let leaf = try #require(namespace.lookupMacroDeclaration("LEAF"))
+        #expect(MacroEvaluationScope(table: first.table).evaluateAsString(leaf) == "b")
+
+        // A file next to the including config comes before the search paths.
+        try context.fs.write(.root.join("tmp/common/Leaf.xcconfig"), contents: "LEAF = common\n")
+        let second = loadIncluding(common, as: .root.join("mock/second"), BuildRequestContext(workspaceContext: context), namespace: namespace, searchPaths: [.root.join("tmp/b")])
+        #expect(MacroEvaluationScope(table: second.table).evaluateAsString(leaf) == "common")
+    }
+
+    @Test
+    func assignmentsShadowedByAnIncludeAreKept() async throws {
+        let context = try await setupTestingContext([
+            .root.join("tmp/Common.xcconfig"): "VALUE = plain\n",
+            .root.join("tmp/One.xcconfig"): "VALUE[sdk=iphoneos*] = ios\n#include \"Common.xcconfig\"\n",
+            .root.join("tmp/Two.xcconfig"): "VALUE[sdk=iphoneos*] = ios\n#include \"Common.xcconfig\"\n",
+        ])
+        let buildRequestContext = BuildRequestContext(workspaceContext: context)
+        let namespace = MacroNamespace()
+        // Two reuses the parse of Common.
+        for config in ["One", "Two"] {
+            let info = loadIncluding(.root.join("tmp/\(config).xcconfig"), as: .root.join("mock/\(config)"), buildRequestContext, namespace: namespace)
+            let value = try #require(namespace.lookupMacroDeclaration("VALUE"))
+            let first = try #require(info.table.lookupMacro(value))
+            #expect(first.conditions == nil)
+            #expect(first.next?.conditions != nil)
+            #expect(first.next?.next == nil)
+            #expect(MacroEvaluationScope(table: info.table).evaluateAsString(value) == "plain")
+        }
+    }
+
+    @Test
+    func cycleIsReportedOnEveryLoad() async throws {
+        let context = try await setupTestingContext(configIncludeCycleFiles)
+        let buildRequestContext = BuildRequestContext(workspaceContext: context)
+        let namespace = MacroNamespace()
+        let first = loadIncluding(.root.join("tmp/A.xcconfig"), as: .root.join("mock/first"), buildRequestContext, namespace: namespace)
+        let second = loadIncluding(.root.join("tmp/A.xcconfig"), as: .root.join("mock/second"), buildRequestContext, namespace: namespace)
+        let third = loadIncluding(.root.join("tmp/B.xcconfig"), as: .root.join("mock/third"), buildRequestContext, namespace: namespace)
+        #expect(first.diagnostics.count == 1)
+        #expect(second.diagnostics.map { $0.formatLocalizedDescription(.debug) } == first.diagnostics.map { $0.formatLocalizedDescription(.debug) })
+        #expect(third.diagnostics.count == 1)
     }
 
     @Test

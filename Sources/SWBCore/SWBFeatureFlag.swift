@@ -87,6 +87,12 @@ public enum SWBFeatureFlag {
     /// Longer term we may consider allowing individual inputs to be marked as required or optional in the UI, providing control over this to developers.
     public static let disableShellScriptAllowsMissingInputs = SWBFeatureFlagProperty("DisableShellScriptAllowsMissingInputs")
 
+    /// Orders unifdef header copies after the target's begin-compiling gate, like its compiles.
+    public static let enableEagerUnifdefHeaders = SWBFeatureFlagProperty("EnableEagerUnifdefHeaders", defaultValue: true)
+
+    /// Orders Swift ABI checks outside the target's postprocessing tasks and its target-end gate in parallel builds.
+    public static let enableSwiftABICheckOutsideTargetEnd = SWBFeatureFlagProperty("EnableSwiftABICheckOutsideTargetEnd", defaultValue: true)
+
     /// Force `DEPLOYMENT_LOCATION` to always be enabled.
     public static let useHierarchicalBuiltProductsDir = SWBFeatureFlagProperty("UseHierarchicalBuiltProductsDir")
 
