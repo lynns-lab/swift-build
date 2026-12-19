@@ -1873,12 +1873,10 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
     /// write overlaps the target's remaining tasks, such as linking and signing, instead of following them.
     private func completedSwiftDriverTask(_ task: any ExecutableTask) {
         guard !operation.mayBuildMultipleNodes, let target = task.forTarget,
-              let identifier = (task.payload as? SwiftTaskPayload)?.driverPayload?.uniqueID else {
+              let identifier = (task.payload as? SwiftTaskPayload)?.driverPayload?.uniqueID,
+              let incompleteCount = incompleteSwiftDriverTaskCounts[identifier] ?? operation.buildDescription.taskStore.swiftDriverTaskCounts(for: target)[identifier] else {
             return
         }
-        let incompleteCount = incompleteSwiftDriverTaskCounts[identifier] ?? operation.buildDescription.taskStore.tasksForTarget(target).filter {
-            ($0.payload as? SwiftTaskPayload)?.driverPayload?.uniqueID == identifier
-        }.count
         incompleteSwiftDriverTaskCounts[identifier] = incompleteCount - 1
         if incompleteCount == 1 {
             dynamicOperationContext.swiftModuleDependencyGraph.beginCleanUp(key: identifier)
@@ -1928,7 +1926,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
 
         // Once a target finishes, we can clean up the associated Swift driver memory
         // First, give it a chance to write out incremental state
-        for identifier in operation.buildDescription.taskStore.swiftDriverIdentifiers(for: target) {
+        for identifier in operation.buildDescription.taskStore.swiftDriverTaskCounts(for: target).keys {
             for diagnostic in dynamicOperationContext.swiftModuleDependencyGraph.cleanUp(key: identifier) {
                 buildOutputDelegate.emit(diagnostic)
             }

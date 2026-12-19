@@ -54,19 +54,19 @@ package final class FrozenTaskStore: Sendable {
         self.tasks = tasks
         self.stringArena = stringArena
         self.byteStringArena = byteStringArena
-        var swiftDriverIdentifiersByTarget: [ConfiguredTarget: Set<String>] = [:]
+        var swiftDriverTaskCountsByTarget: [ConfiguredTarget: [String: Int]] = [:]
         for task in tasks.values {
             if let target = task.forTarget, let identifier = (task.payload as? SwiftTaskPayload)?.driverPayload?.uniqueID {
-                swiftDriverIdentifiersByTarget[target, default: []].insert(identifier)
+                swiftDriverTaskCountsByTarget[target, default: [:]][identifier, default: 0] += 1
             }
         }
-        self.swiftDriverIdentifiersByTarget = swiftDriverIdentifiersByTarget
+        self.swiftDriverTaskCountsByTarget = swiftDriverTaskCountsByTarget
     }
 
     private let tasks: [TaskIdentifier: Task]
     private let stringArena: FrozenStringArena
     private let byteStringArena: FrozenByteStringArena
-    private let swiftDriverIdentifiersByTarget: [ConfiguredTarget: Set<String>]
+    private let swiftDriverTaskCountsByTarget: [ConfiguredTarget: [String: Int]]
 
     package var taskCount: Int {
         tasks.count
@@ -86,9 +86,9 @@ package final class FrozenTaskStore: Sendable {
         tasks[identifier]?.action
     }
 
-    /// Driver cleanup needs only these identifiers, without filling the indexing task cache.
-    package func swiftDriverIdentifiers(for target: ConfiguredTarget) -> Set<String> {
-        swiftDriverIdentifiersByTarget[target] ?? []
+    /// Count static tasks per driver without scanning the task store or filling the indexing cache during cleanup.
+    package func swiftDriverTaskCounts(for target: ConfiguredTarget) -> [String: Int] {
+        swiftDriverTaskCountsByTarget[target] ?? [:]
     }
 
     /// It is beneficial for the performance of the index queries to have a mapping of tasks in each target.

@@ -916,7 +916,7 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
     }
 
     @Test(.requireSDKs(.macOS))
-    func swiftDriverIdentifiersByTarget() async throws {
+    func swiftDriverTaskCountsByTarget() async throws {
         let core = try await getCore()
         let swiftVersion = try await self.swiftVersion
         let swiftCompilerPath = try await self.swiftCompilerPath
@@ -951,7 +951,7 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         let description = results.buildDescription
         let tasks = description.tasks
         let targets = Dictionary(uniqueKeysWithValues: description.targetsByGuid.values.map { ($0.target.name, $0) })
-        var expectedIdentifiers: [ConfiguredTarget: Set<String>] = [:]
+        var expectedCounts: [ConfiguredTarget: [String: Int]] = [:]
         for name in ["SwiftA", "SwiftB"] {
             let target = try #require(targets[name])
             let identifiers = tasks.filter { $0.forTarget == target }.compactMap {
@@ -960,14 +960,14 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
             let identifier = try #require(identifiers.first)
             #expect(identifiers.count > 1)
             #expect(Set(identifiers) == [identifier])
-            expectedIdentifiers[target] = [identifier]
+            expectedCounts[target] = [identifier: identifiers.count]
         }
         let swiftA = try #require(targets["SwiftA"])
         let swiftB = try #require(targets["SwiftB"])
-        let swiftAIdentifiers = try #require(expectedIdentifiers[swiftA])
-        let swiftBIdentifiers = try #require(expectedIdentifiers[swiftB])
-        #expect(swiftAIdentifiers.isDisjoint(with: swiftBIdentifiers))
-        expectedIdentifiers[try #require(targets["Clang"])] = []
+        let swiftAIdentifiers = try #require(expectedCounts[swiftA]).keys
+        let swiftBIdentifiers = try #require(expectedCounts[swiftB]).keys
+        #expect(Set(swiftAIdentifiers).isDisjoint(with: swiftBIdentifiers))
+        expectedCounts[try #require(targets["Clang"])] = [:]
 
         let taskActionRegistry = try await TaskActionRegistry(pluginManager: core.pluginManager)
         let serializer = MsgPackSerializer(delegate: BuildDescriptionSerializerDelegate(taskActionRegistry: taskActionRegistry))
@@ -977,8 +977,8 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         let deserializedTaskStore: FrozenTaskStore = try taskActionRegistry.withSerializationContext { try deserializer.deserialize() }
 
         for taskStore in [description.taskStore, deserializedTaskStore] {
-            for (target, identifiers) in expectedIdentifiers {
-                #expect(taskStore.swiftDriverIdentifiers(for: target) == identifiers)
+            for (target, counts) in expectedCounts {
+                #expect(taskStore.swiftDriverTaskCounts(for: target) == counts)
                 #expect(Set(taskStore.tasksForTarget(target).map(\.identifier)) == Set(tasks.filter { $0.forTarget == target }.map(\.identifier)))
             }
             #expect(Set(taskStore.tasksForTarget(nil).map(\.identifier)) == Set(tasks.filter { $0.forTarget == nil }.map(\.identifier)))
