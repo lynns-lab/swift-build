@@ -163,4 +163,6 @@ python3 Utilities/CustomXcodeBuildService/Distribution/release.py package \
 
 サービスが依存するパッケージのバージョンは、`Distribution/ServiceDependencies.resolved` で固定しています。
 
-この fork の CI では、プルリクエスト、手動検証、リリースのビルドにジョブごとに作成される `xcode-runnerkit-public` の VM を使います。各実行でアーカイブを 1 つビルドします。`xcode-27` ランナーにある Xcode 27 の各リリース版と最新の Xcode 27 ベータ版で、そのアーカイブを検証します。Homebrew でのインストールは同じイメージで検証します。mise の検証には別の使い捨て VM を使い、VM 内の HTTP サーバーから同じアーカイブをインストールします。
+プルリクエスト、手動検証、リリースのいずれでも、CI は `xcode-runnerkit-public` の VM でアーカイブを 1 つビルドします。互換性の検証には別の VM を使い、そこで選択されている Xcode と SwiftPM で同じアーカイブを検証します。
+
+mise の検証では専用の VM を起動し、VM 内の HTTP サーバーから同じアーカイブをインストールします。Homebrew でのインストールは GitHub ホストの `xcode-27` ランナーで検証します。

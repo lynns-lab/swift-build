@@ -23,11 +23,12 @@ from the default branch. The version tag is available before validation starts.
 Local tag pushes do not start publication.
 
 The workflow builds the approved commit once and tests the management CLI on a
-disposable `xcode-runnerkit-public` VM. Another VM installs the archive with mise.
+disposable `xcode-runnerkit-public` VM. A fresh VM verifies the archive with
+its selected Xcode and SwiftPM. Another VM installs the archive with mise.
 The mise check uses the GitHub backend and serves the unpublished archive over
 local HTTP. It needs no public tag and leaves desktop settings unchanged.
-The GitHub-hosted `xcode-27` image runs the Xcode compatibility and Homebrew
-installation checks against the same archive.
+The GitHub-hosted `xcode-27` image runs the Homebrew installation check
+against the same archive.
 
 After these checks pass, review the Draft and artifact link in the summary and
 approve `release-publish`. The publisher uploads those tested bytes, verifies the
