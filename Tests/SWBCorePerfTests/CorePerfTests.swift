@@ -57,8 +57,9 @@ fileprivate struct ImplicitDependencyLookupPerfTests: CoreBasedTests, PerfTests 
         try await measure {
             let elapsed = await SuspendingClock.suspending.measure {
                 let context = reuseContext ? sharedContext : WorkspaceContext(core: core, workspace: workspace, processExecutionCache: .sharedForTesting)
-                let delegate = EmptyTargetDependencyResolverDelegate(workspace: workspace)
-                let graph = await TargetDependencyGraph(workspaceContext: context, buildRequest: request, buildRequestContext: BuildRequestContext(workspaceContext: context), delegate: delegate)
+                let delegate = TargetGraphDiagnosticsRecorder(workspace: workspace)
+                let graph = await TargetDependencyGraph(workspaceContext: context, buildRequest: request, buildRequestContext: BuildRequestContext(workspaceContext: context))
+                graph.emitDiagnostics(to: delegate)
                 #expect(graph.allTargets.map { $0.target.name } == ["Implicit", "App"])
                 delegate.checkNoDiagnostics()
             }
@@ -90,9 +91,10 @@ fileprivate struct ImplicitDependencyLookupPerfTests: CoreBasedTests, PerfTests 
         let app = BuildRequest.BuildTargetInfo(parameters: parameters, target: workspace.projects[0].targets[0])
         let request = BuildRequest(parameters: parameters, buildTargets: [app], continueBuildingAfterErrors: false, useParallelTargets: false, useImplicitDependencies: true, useDryRun: false)
         try await measure {
-            let delegate = EmptyTargetDependencyResolverDelegate(workspace: workspace)
+            let delegate = TargetGraphDiagnosticsRecorder(workspace: workspace)
             let elapsed = try await SuspendingClock.suspending.measure {
-                let graph = await TargetDependencyGraph(workspaceContext: context, buildRequest: request, buildRequestContext: BuildRequestContext(workspaceContext: context), delegate: delegate)
+                let graph = await TargetDependencyGraph(workspaceContext: context, buildRequest: request, buildRequestContext: BuildRequestContext(workspaceContext: context))
+                graph.emitDiagnostics(to: delegate)
                 #expect(graph.allTargets.count == explicitNames.count + 2)
                 let configuredApp = try #require(graph.allTargets.first { $0.target == app.target })
                 #expect(Set(graph.dependencies(of: configuredApp).map { $0.target.name }) == Set(explicitNames + ["Implicit"]))

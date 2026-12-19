@@ -15,7 +15,7 @@ public import SWBUtil
 public import SWBProtocol
 public import SWBMacro
 
-fileprivate struct PreOverridesSettings {
+fileprivate struct PreOverridesSettings: Sendable {
     var sdk: SDK?
 }
 
@@ -774,10 +774,6 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
     /// The bound deployment target for the deployment target macro defined in the platform.
     public let deploymentTarget: Version?
 
-    /// The supported platforms of a target, taking into account pre-overrides.
-    /// For example, this will contain both `iOS` and `macCatalyst` when building for macCatalyst, if the target's SDKROOT was `iphoneos`.
-    public let supportedBuildVersionPlatforms: Set<BuildVersion.Platform>
-
     public var targetBuildVersionPlatforms: Set<BuildVersion.Platform>? {
         targetBuildVersionPlatforms(in: globalScope)
     }
@@ -843,12 +839,12 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
     /// The information about the project model components from which these settings were constructed.
     public let constructionComponents: ConstructionComponents
 
-    package convenience init(workspaceContext: WorkspaceContext, buildRequestContext: BuildRequestContext, parameters: BuildParameters, project: Project, target: Target? = nil, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs? = nil, impartedBuildProperties: [ImpartedBuildProperties]? = nil, artifactBundleInfo: [ArtifactBundleInfo]? = nil, compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true, sdkRegistry: (any SDKRegistryLookup)? = nil) {
-        self.init(workspaceContext: workspaceContext, buildRequestContext: buildRequestContext, parameters: parameters, settingsContext: SettingsContext(purpose, project: project, target: target), purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, includeExports: includeExports, sdkRegistry: sdkRegistry)
+    package convenience init(workspaceContext: WorkspaceContext, buildRequestContext: BuildRequestContext, parameters: BuildParameters, project: Project, target: Target? = nil, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs? = nil, impartedBuildProperties: [ImpartedBuildProperties]? = nil, artifactBundleInfo: [ArtifactBundleInfo]? = nil, compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true) {
+        self.init(workspaceContext: workspaceContext, buildRequestContext: buildRequestContext, parameters: parameters, settingsContext: SettingsContext(purpose, project: project, target: target), purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, includeExports: includeExports)
     }
 
     /// Construct the settings for a project and optionally a target.
-    package init(workspaceContext: WorkspaceContext, buildRequestContext: BuildRequestContext, parameters: BuildParameters, settingsContext: SettingsContext, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs? = nil, impartedBuildProperties: [ImpartedBuildProperties]? = nil, artifactBundleInfo: [ArtifactBundleInfo]? = nil, compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true, sdkRegistry: (any SDKRegistryLookup)? = nil) {
+    package init(workspaceContext: WorkspaceContext, buildRequestContext: BuildRequestContext, parameters: BuildParameters, settingsContext: SettingsContext, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs? = nil, impartedBuildProperties: [ImpartedBuildProperties]? = nil, artifactBundleInfo: [ArtifactBundleInfo]? = nil, compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true) {
         if let target = settingsContext.target {
             precondition(workspaceContext.workspace.project(for: target) === settingsContext.project)
         }
@@ -857,7 +853,7 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
         self.settingsContext = settingsContext
 
         // Construct the settings table.
-        let builder = SettingsBuilder(workspaceContext, buildRequestContext, parameters, settingsContext, provisioningTaskInputs, impartedBuildProperties, artifactBundleInfo, compilationCachingInfo, includeExports: includeExports, sdkRegistry)
+        let builder = SettingsBuilder(workspaceContext, buildRequestContext, parameters, settingsContext, provisioningTaskInputs, impartedBuildProperties, artifactBundleInfo, compilationCachingInfo, includeExports: includeExports)
         let (boundProperties, boundDeploymentTarget) = MacroNamespace.withExpressionInterningEnabled{ builder.construct() }
 
         // Extract the constructed data.
@@ -902,25 +898,6 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
         self.notes = builder.notes
         self.diagnostics = builder.diagnostics.appending(contentsOf: systemBuildRules.diagnostics)
         self.targetDiagnostics = builder.targetDiagnostics
-
-        func effectiveSupportedPlatforms(sdkRegistry: (any SDKRegistryLookup)?) -> Set<BuildVersion.Platform> {
-            // Everything in SUPPORTED_PLATFORMS
-            let supportedPlatforms: [BuildVersion.Platform] = (globalScope.evaluate(BuiltinMacros.SUPPORTED_PLATFORMS).compactMap { try? sdkRegistry?.lookup($0, activeRunDestination: parameters.activeRunDestination) }.compactMap { $0.targetBuildVersionPlatform() })
-
-            // macCatalyst, if any of the SUPPORTS_* macros are set
-            let macCatalyst: [BuildVersion.Platform] = (Settings.supportsMacCatalyst(scope: globalScope, core: workspaceContext.core) ? [.macCatalyst] : [])
-
-            // The original SDK before overridden by the run destination
-            let originalSDK: [BuildVersion.Platform] = boundProperties.preOverrides.sdk?.targetBuildVersionPlatform().map { [$0] } ?? []
-
-            // The current SDK, if not otherwise captured for any reason
-            let currentSDK: [BuildVersion.Platform] = boundProperties.sdk?.targetBuildVersionPlatform(sdkVariant: boundProperties.sdkVariant).map { [$0] } ?? []
-
-            return Set(supportedPlatforms + macCatalyst + originalSDK + currentSDK)
-        }
-
-        self.supportedBuildVersionPlatforms = effectiveSupportedPlatforms(sdkRegistry: sdkRegistry)
-
         self.constructionComponents = builder.constructionComponents
     }
 
@@ -1225,6 +1202,35 @@ public struct SettingsContext: Sendable {
     }
 }
 
+struct SettingsBoundPropertiesCacheKey: Hashable, Sendable {
+    let parameters: BuildParameters
+    let purpose: SettingsPurpose
+    let projectGUID: String?
+    let targetGUID: String?
+
+    init(_ parameters: BuildParameters, _ settingsContext: SettingsContext) {
+        self.parameters = parameters
+        self.purpose = settingsContext.purpose
+        self.projectGUID = settingsContext.project?.guid
+        self.targetGUID = settingsContext.target?.guid
+    }
+}
+
+struct SettingsBoundPropertiesResult: Sendable {
+    fileprivate let boundProperties: SettingsBuilder.BoundProperties
+    fileprivate let errors: OrderedSet<String>
+    fileprivate let warnings: OrderedSet<String>
+    fileprivate let notes: OrderedSet<String>
+    fileprivate let diagnostics: OrderedSet<Diagnostic>
+
+    let inputPaths: [Path]
+    let inputPathsSignature: FilesSignature
+
+    static func compute(workspaceContext: WorkspaceContext, buildRequestContext: BuildRequestContext, parameters: BuildParameters, settingsContext: SettingsContext) -> SettingsBoundPropertiesResult {
+        SettingsBuilder.computeBoundPropertiesResult(workspaceContext, buildRequestContext, parameters, settingsContext)
+    }
+}
+
 /// This class is responsible for construction of the build settings to use when evaluate macros for a project or target.
 private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
     func matchesAnyProjectIdentities(scope: SWBMacro.MacroEvaluationScope, projectIdentities: Set<String>) -> Bool {
@@ -1232,10 +1238,10 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
     }
 
     /// This struct wraps properties which are bound as a result of the input parameters and then used to compute the full settings.
-    struct BoundProperties {
+    struct BoundProperties: Sendable {
 
         /// This struct captures select build setting values evaluated during the compotation of bound properties
-        struct BoundSettings {
+        struct BoundSettings: Sendable {
             let stringDeclarations: [StringMacroDeclaration: String]
             let stringListDeclarations: [StringListMacroDeclaration: Array<String>]
             let pathDeclarations: [PathMacroDeclaration: String]
@@ -1319,7 +1325,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
 
     let workspaceContext: WorkspaceContext
     let buildRequestContext: BuildRequestContext
-    let sdkRegistry: any SDKRegistryLookup
+    let sdkRegistry: WorkspaceContextSDKRegistry
     let parameters: BuildParameters
     let settingsContext: SettingsContext
 
@@ -1463,10 +1469,10 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         )
     }
 
-    init(_ workspaceContext: WorkspaceContext, _ buildRequestContext: BuildRequestContext, _ parameters: BuildParameters, _ settingsContext: SettingsContext, _ provisioningTaskInputs: ProvisioningTaskInputs? = nil, _ impartedBuildProperties: [ImpartedBuildProperties]? = nil, _ artifactBundleInfo: [ArtifactBundleInfo]? = nil, _ compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true, forBindingProperties: Bool = false, _ sdkRegistry: (any SDKRegistryLookup)?) {
+    init(_ workspaceContext: WorkspaceContext, _ buildRequestContext: BuildRequestContext, _ parameters: BuildParameters, _ settingsContext: SettingsContext, _ provisioningTaskInputs: ProvisioningTaskInputs? = nil, _ impartedBuildProperties: [ImpartedBuildProperties]? = nil, _ artifactBundleInfo: [ArtifactBundleInfo]? = nil, _ compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true, forBindingProperties: Bool = false) {
         self.workspaceContext = workspaceContext
         self.buildRequestContext = buildRequestContext
-        self.sdkRegistry = sdkRegistry ?? workspaceContext.sdkRegistry
+        self.sdkRegistry = workspaceContext.sdkRegistry
         self.parameters = parameters
         self.settingsContext = settingsContext
         self.provisioningTaskInputs = provisioningTaskInputs
@@ -1488,8 +1494,8 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         precondition(!forBindingProperties)
 
         // Compute the effective configurations to build with.
-        let effectiveProjectConfig = project.map { project in project.getEffectiveConfiguration(self.parameters.configuration, packageConfigurationOverride: self.parameters.packageConfigurationOverride)! }
-        targetConfiguration = project.map { project in target?.getEffectiveConfiguration(self.parameters.configuration, defaultConfigurationName: project.isPackage ? (self.parameters.packageConfigurationOverride ?? project.defaultConfigurationName) : project.defaultConfigurationName) } ?? nil
+        let (effectiveProjectConfig, effectiveTargetConfig) = Self.effectiveConfigurations(parameters, settingsContext)
+        targetConfiguration = effectiveTargetConfig
 
         // Require that a target configuration is available if a target is defined.
         if let target = self.target, targetConfiguration == nil, target.type != .packageProduct {
@@ -1501,12 +1507,12 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         // Even though the initialization that will be done by this builder is very similar to the initialization we do, we cannot simply do the initialization, bind the properties, and then continue, because some of the settings which are derived from the bound objects are injected at varying points in the process (this dates from Xcode's injecting these settings into different tiers).
         //
         // FIXME: This is unfortunate, as it makes settings construction about twice as expensive as it otherwise could be. We should eventually try to devise a roadmap in which the binding can happen much more simply, so we don't need to do this.
-        let bindingBuilder = SettingsBuilder(self.workspaceContext, self.buildRequestContext, self.parameters, self.settingsContext, forBindingProperties: true, sdkRegistry)
-        let boundProperties = bindingBuilder.computeBoundProperties(effectiveProjectConfig, targetConfiguration)
-        self.errors.append(contentsOf: bindingBuilder.errors)
-        self.warnings.append(contentsOf: bindingBuilder.warnings)
-        self.notes.append(contentsOf: bindingBuilder.notes)
-        self.diagnostics.append(contentsOf: bindingBuilder.diagnostics)
+        let binding = buildRequestContext.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext)
+        let boundProperties = binding.boundProperties
+        self.errors.append(contentsOf: binding.errors)
+        self.warnings.append(contentsOf: binding.warnings)
+        self.notes.append(contentsOf: binding.notes)
+        self.diagnostics.append(contentsOf: binding.diagnostics)
 
         // For historical reasons, the SettingsBuilder uses the core's SpecRegistry even after it's bound the platform.
         // !!!:mhr:20221118: I think there's only one SpecRegistry in the process, exposed through many different protocols, but I'm reluctant to test that theory in the large platform-optionality project that's adding this SpecLookupContext.
@@ -1808,7 +1814,21 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
     /// These are the properties like the SDK and platform which, historically, were computed using the table as it was being initialized and then were dynamically injected into different levels of the table.
     ///
     /// The table created for binding properties is by no means "real" - settings get pushed out of order compared to a real settings table.  So this table is only appropriate for binding settings for which the ordering used here works.
-    func computeBoundProperties(_ effectiveProjectConfig: BuildConfiguration?, _ effectiveTargetConfig: BuildConfiguration?) -> BoundProperties {
+    private static func effectiveConfigurations(_ parameters: BuildParameters, _ settingsContext: SettingsContext) -> (project: BuildConfiguration?, target: BuildConfiguration?) {
+        guard let project = settingsContext.project else { return (nil, nil) }
+        let projectConfig = project.getEffectiveConfiguration(parameters.configuration, packageConfigurationOverride: parameters.packageConfigurationOverride)!
+        let targetConfig = settingsContext.target?.getEffectiveConfiguration(parameters.configuration, defaultConfigurationName: project.isPackage ? (parameters.packageConfigurationOverride ?? project.defaultConfigurationName) : project.defaultConfigurationName)
+        return (projectConfig, targetConfig)
+    }
+
+    static func computeBoundPropertiesResult(_ workspaceContext: WorkspaceContext, _ buildRequestContext: BuildRequestContext, _ parameters: BuildParameters, _ settingsContext: SettingsContext) -> SettingsBoundPropertiesResult {
+        let (effectiveProjectConfig, effectiveTargetConfig) = effectiveConfigurations(parameters, settingsContext)
+        let bindingBuilder = SettingsBuilder(workspaceContext, buildRequestContext, parameters, settingsContext, forBindingProperties: true)
+        let boundProperties = bindingBuilder.computeBoundProperties(effectiveProjectConfig, effectiveTargetConfig)
+        return SettingsBoundPropertiesResult(boundProperties: boundProperties, errors: bindingBuilder.errors, warnings: bindingBuilder.warnings, notes: bindingBuilder.notes, diagnostics: bindingBuilder.diagnostics, inputPaths: bindingBuilder.inputPathsAffectingSettings.elements, inputPathsSignature: bindingBuilder.inputPathsAffectingSettingsSignature)
+    }
+
+    private func computeBoundProperties(_ effectiveProjectConfig: BuildConfiguration?, _ effectiveTargetConfig: BuildConfiguration?) -> BoundProperties {
         precondition(forBindingProperties)
 
         // Add the basic builtin settings.
@@ -2071,6 +2091,13 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         return BoundProperties(sdk: sdk, sdkVariant: sdkVariant, platform: platform, toolchains: toolchains, sparseSDKs: sparseSDKs, preOverrides: preOverrides, settings: settings)
     }
 
+    private lazy var hostPlatformName: String? = try? workspaceContext.core.hostOperatingSystem.xcodePlatformName
+
+    private lazy var activeRunDestinationSDKPlatformName: String? = {
+        guard let destination = parameters.activeRunDestination else { return nil }
+        return (try? sdkRegistry.lookup(nameOrPath: destination.sdk, basePath: Path.root, activeRunDestination: destination))?.platformName
+    }()
+
     /// Create a `MacroEvaluationScope` for evaluating with the current table contents.
     ///
     /// This method is widely used within the `SettingsBuilder` to evaluate build settings as the `Settings` object is being built up.
@@ -2097,17 +2124,15 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             }
 
             if let sdkPlatform = sdk.platformName,
-               let hostPlatform = try? workspaceContext.core.hostOperatingSystem.xcodePlatformName,
+               let hostPlatform = hostPlatformName,
                sdkPlatform == hostPlatform {
                 conditionParameterValues[BuiltinMacros.hostPlatformCondition] = ["YES"]
             } else {
                 conditionParameterValues[BuiltinMacros.hostPlatformCondition] = ["NO"]
             }
 
-            if let destination = parameters.activeRunDestination,
-               let destinationSDK = try? sdkRegistry.lookup(nameOrPath: destination.sdk, basePath: Path.root, activeRunDestination: destination),
-               let sdkPlatform = sdk.platformName,
-               let destinationPlatform = destinationSDK.platformName,
+            if let sdkPlatform = sdk.platformName,
+               let destinationPlatform = activeRunDestinationSDKPlatformName,
                sdkPlatform == destinationPlatform {
                 conditionParameterValues[BuiltinMacros.destinationPlatformCondition] = ["YES"]
             } else {
@@ -3758,13 +3783,20 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             }()
 
             if targetRequiresPreviewsDylib {
+                // The previews dylibs are only built for the normal variant. Other build variants (e.g. sanitized ones)
+                // are plain executables; their previews dylib paths would otherwise collide with the normal variant's
+                // (`__preview.dylib` has no per-variant suffix). Readers outside the per-variant loop must use
+                // `MacroEvaluationScope.previewsDylibVariantScope` to see these paths.
+                let previewsDylibVariantCondition = MacroConditionSet(conditions: [MacroCondition(parameter: BuiltinMacros.variantCondition, valuePattern: MacroEvaluationScope.previewsDylibVariant)])
+
                 pushTable(.exported) { table in
                     // The debug dylib has a stable path relative to the executable. It is the
                     // executable name with a `.debug.dylib` suffix. Some built-in tooling depends on
                     // this in Xcode 16.
                     table.push(
                         BuiltinMacros.EXECUTABLE_DEBUG_DYLIB_PATH,
-                        table.namespace.parseString("$(EXECUTABLE_PATH:dir)$(EXECUTABLE_NAME).debug.dylib")
+                        table.namespace.parseString("$(EXECUTABLE_PATH:dir)$(EXECUTABLE_NAME).debug.dylib"),
+                        conditions: previewsDylibVariantCondition
                     )
                     if let clientName = scope.evaluate(BuiltinMacros.LD_CLIENT_NAME).nilIfEmpty {
                         // rdar://127733311 (Use stable debug dylib name when `LD_CLIENT_NAME` is specified on the executable target)
@@ -3813,7 +3845,8 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                     }
                     table.push(
                         BuiltinMacros.EXECUTABLE_BLANK_INJECTION_DYLIB_PATH,
-                        table.namespace.parseString("$(EXECUTABLE_PATH:dir)__preview.dylib")
+                        table.namespace.parseString("$(EXECUTABLE_PATH:dir)__preview.dylib"),
+                        conditions: previewsDylibVariantCondition
                     )
                 }
             }
@@ -5040,8 +5073,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             table.push(BuiltinMacros.SWIFT_SYSTEM_INCLUDE_PATHS, BuiltinMacros.namespace.parseStringList(["$(inherited)", "$(TEST_LIBRARY_SEARCH_PATHS$(TEST_BUILD_STYLE))"]))
 
             // If the toolchain contains a copy of Swift Testing, prefer it.
-            let toolchainPath = Path(scope.evaluateAsString(BuiltinMacros.TOOLCHAIN_DIR))
-            if let toolchain = core.toolchainRegistry.toolchains.first(where: { $0.path == toolchainPath }) {
+            if let toolchain = swiftToolchain(scope) {
                 let platformName = scope.evaluate(BuiltinMacros.PLATFORM_NAME)
                 if let testingLibrarySearchPath = toolchain.testingLibrarySearchPath(forPlatformNamed: platformName) {
                     table.push(BuiltinMacros.TEST_LIBRARY_SEARCH_PATHS, BuiltinMacros.namespace.parseStringList(["$(inherited)", testingLibrarySearchPath.str]))
@@ -5097,7 +5129,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         }
 
         let toolchainPath = Path(scope.evaluateAsString(BuiltinMacros.TOOLCHAIN_DIR))
-        guard let toolchain = core.toolchainRegistry.toolchains.first(where: { $0.path == toolchainPath }),
+        guard let toolchain = swiftToolchain(scope),
               let defaultToolchain = core.toolchainRegistry.defaultToolchain
         else {
             return []
@@ -5123,7 +5155,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             // This target is using a built-in Xcode toolchain, and that should
             // match the toolchain which was used to build the testing libraries
             // this target is using, so it can use non-external plugin flags.
-            let toolchainPathPrefix = isDefault ? "$(TOOLCHAIN_DIR)" : defaultToolchain.path.str
+            let toolchainPathPrefix = isDefault && toolchain.path == toolchainPath ? "$(TOOLCHAIN_DIR)" : defaultToolchain.path.str
             return ["-plugin-path", "\(toolchainPathPrefix)\(testingPluginsPath)"]
         case .other:
             // This target is using the testing libraries from Xcode,
@@ -5132,6 +5164,19 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             // reference plugins from the XcodeDefault toolchain.
             return ["-external-plugin-path", "\(toolchain.path.str)\(testingPluginsPath)#\(toolchain.path.str)/usr/bin/swift-plugin-server"]
         }
+    }
+
+    /// The first effective toolchain with a Swift compiler.
+    private func swiftToolchain(_ scope: MacroEvaluationScope) -> Toolchain? {
+        let registeredToolchains = core.toolchainRegistry.toolchains
+        let toolchains = scope.evaluate(BuiltinMacros.EFFECTIVE_TOOLCHAINS_DIRS).compactMap { dir in
+            registeredToolchains.first(where: { $0.path == Path(dir) })
+        }
+        if let toolchain = toolchains.first(where: { $0.executableSearchPaths.findExecutable(operatingSystem: core.hostOperatingSystem, basename: "swiftc") != nil }) {
+            return toolchain
+        }
+        let toolchainPath = Path(scope.evaluateAsString(BuiltinMacros.TOOLCHAIN_DIR))
+        return registeredToolchains.first(where: { $0.path == toolchainPath })
     }
 
     /// Get overrides common to build phase type targets ("standard" and aggregate).
@@ -6282,6 +6327,15 @@ extension OperatingSystem {
 }
 
 extension MacroEvaluationScope {
+    /// The only build variant for which the previews dylibs (`EXECUTABLE_DEBUG_DYLIB_PATH` and `EXECUTABLE_BLANK_INJECTION_DYLIB_PATH`) are built.
+    /// Their paths have no per-variant suffix, so defining them for other variants (e.g. sanitized ones) would produce multiple commands for the same output.
+    public static let previewsDylibVariant = "normal"
+
+    /// A subscope bound to `previewsDylibVariant`. Readers of the previews dylib paths which run outside the per-variant loop must evaluate them in this scope.
+    public var previewsDylibVariantScope: MacroEvaluationScope {
+        return subscope(binding: BuiltinMacros.variantCondition, to: Self.previewsDylibVariant)
+    }
+
     public var previewStyle: PreviewStyle? {
         switch (evaluate(BuiltinMacros.ENABLE_PREVIEWS), evaluate(BuiltinMacros.ENABLE_XOJIT_PREVIEWS)) {
         case (true, false):

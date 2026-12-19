@@ -471,6 +471,50 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         }
     }
 
+    /// Editing a project xcconfig, or a file it includes, produces a new description through the target's settings.
+    @Test(.requireSDKs(.macOS))
+    func editingProjectXcconfigInvalidatesDescription() async throws {
+        try await withTemporaryDirectory { tmpDirPath in
+            try await withAsyncDeferrable { deferrable in
+                let testProject = TestProject(
+                    "aProject",
+                    groupTree: TestGroup("Sources", children: [TestFile("file.c"), TestFile("Project.xcconfig")]),
+                    buildConfigurations: [
+                        TestBuildConfiguration("Debug", baseConfig: "Project.xcconfig", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)"]),
+                    ],
+                    targets: [
+                        TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [TestSourcesBuildPhase(["file.c"])]),
+                    ])
+                let firstProject = TestProject("First", groupTree: TestGroup("Sources"), buildConfigurations: [TestBuildConfiguration("Debug")], targets: [])
+                let workspace = try await TestWorkspace("Test", sourceRoot: tmpDirPath, projects: [firstProject, testProject]).load(getCore())
+                let sourceRoot = workspace.projects[1].sourceRoot
+                let fs = PseudoFS()
+                try fs.createDirectory(sourceRoot, recursive: true)
+                try fs.write(sourceRoot.join("file.c"), contents: "int main() { return 0; }")
+                try fs.write(sourceRoot.join("Project.xcconfig"), contents: "#include \"Included.xcconfig\"\n")
+                try fs.write(sourceRoot.join("Included.xcconfig"), contents: "OTHER_CFLAGS = -DONE\n")
+
+                let manager = BuildDescriptionManager(fs: fs, buildDescriptionMemoryCacheEvictionPolicy: .never)
+                await deferrable.addBlock { await manager.waitForBuildDescriptionSerialization() }
+                func buildDescriptionSource() async throws -> BuildDescriptionRetrievalSource {
+                    let planRequest = try await self.planRequest(for: workspace, activeRunDestination: .macOS, fs: fs, includingTargets: { _ in true })
+                    let clientDelegate = MockTestTaskPlanningClientDelegate(hostOS: planRequest.workspaceContext.core.hostOperatingSystem)
+                    return try #require(try await manager.getNewOrCachedBuildDescription(planRequest, clientDelegate: clientDelegate)).source
+                }
+
+                #expect(try await buildDescriptionSource() == .new)
+                #expect(try await buildDescriptionSource() == .inMemoryCache)
+
+                try fs.setFileTimestamp(sourceRoot.join("Project.xcconfig"), timestamp: 10)
+                #expect(try await buildDescriptionSource() == .new)
+
+                try fs.setFileTimestamp(sourceRoot.join("Included.xcconfig"), timestamp: 11)
+                #expect(try await buildDescriptionSource() == .new)
+                #expect(try await buildDescriptionSource() == .inMemoryCache)
+            }
+        }
+    }
+
     /// A cached build description, looked up by its `buildDescriptionID` via the `.cachedOnly` path, may be reused
     /// across a workspace reload as long as the reloaded workspace still contains the description's targets — index
     /// clients rely on reusing a description after a PIF change. It must be rejected only when a referenced target was
@@ -872,7 +916,7 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
     }
 
     @Test(.requireSDKs(.macOS))
-    func swiftDriverIdentifiersByTarget() async throws {
+    func swiftDriverTaskCountsByTarget() async throws {
         let core = try await getCore()
         let swiftVersion = try await self.swiftVersion
         let swiftCompilerPath = try await self.swiftCompilerPath
@@ -907,7 +951,7 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         let description = results.buildDescription
         let tasks = description.tasks
         let targets = Dictionary(uniqueKeysWithValues: description.targetsByGuid.values.map { ($0.target.name, $0) })
-        var expectedIdentifiers: [ConfiguredTarget: Set<String>] = [:]
+        var expectedCounts: [ConfiguredTarget: [String: Int]] = [:]
         for name in ["SwiftA", "SwiftB"] {
             let target = try #require(targets[name])
             let identifiers = tasks.filter { $0.forTarget == target }.compactMap {
@@ -916,14 +960,14 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
             let identifier = try #require(identifiers.first)
             #expect(identifiers.count > 1)
             #expect(Set(identifiers) == [identifier])
-            expectedIdentifiers[target] = [identifier]
+            expectedCounts[target] = [identifier: identifiers.count]
         }
         let swiftA = try #require(targets["SwiftA"])
         let swiftB = try #require(targets["SwiftB"])
-        let swiftAIdentifiers = try #require(expectedIdentifiers[swiftA])
-        let swiftBIdentifiers = try #require(expectedIdentifiers[swiftB])
-        #expect(swiftAIdentifiers.isDisjoint(with: swiftBIdentifiers))
-        expectedIdentifiers[try #require(targets["Clang"])] = []
+        let swiftAIdentifiers = try #require(expectedCounts[swiftA]).keys
+        let swiftBIdentifiers = try #require(expectedCounts[swiftB]).keys
+        #expect(Set(swiftAIdentifiers).isDisjoint(with: swiftBIdentifiers))
+        expectedCounts[try #require(targets["Clang"])] = [:]
 
         let taskActionRegistry = try await TaskActionRegistry(pluginManager: core.pluginManager)
         let serializer = MsgPackSerializer(delegate: BuildDescriptionSerializerDelegate(taskActionRegistry: taskActionRegistry))
@@ -933,8 +977,8 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         let deserializedTaskStore: FrozenTaskStore = try taskActionRegistry.withSerializationContext { try deserializer.deserialize() }
 
         for taskStore in [description.taskStore, deserializedTaskStore] {
-            for (target, identifiers) in expectedIdentifiers {
-                #expect(taskStore.swiftDriverIdentifiers(for: target) == identifiers)
+            for (target, counts) in expectedCounts {
+                #expect(taskStore.swiftDriverTaskCounts(for: target) == counts)
                 #expect(Set(taskStore.tasksForTarget(target).map(\.identifier)) == Set(tasks.filter { $0.forTarget == target }.map(\.identifier)))
             }
             #expect(Set(taskStore.tasksForTarget(nil).map(\.identifier)) == Set(tasks.filter { $0.forTarget == nil }.map(\.identifier)))

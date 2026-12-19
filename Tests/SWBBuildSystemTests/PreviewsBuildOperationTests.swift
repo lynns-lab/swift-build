@@ -23,8 +23,8 @@ import SwiftBuildTestSupport
 
 @Suite(.requireXcode16())
 fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
-    @Test(.requireSDKs(.iOS), arguments: ["clang", "auto"])
-    func previewXOJITBuilds(linkerDriver: String) async throws {
+    @Test(.requireSDKs(.iOS), arguments: ["clang", "auto"], [true, false])
+    func previewXOJITBuilds(linkerDriver: String, cachedBuildSystems: Bool) async throws {
         try await withTemporaryDirectory { (tmpDirPath: Path) in
             let srcRoot = tmpDirPath.join("srcroot")
 
@@ -72,6 +72,7 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
 
             let core = try await getCore()
             let tester = try await BuildOperationTester(core, testProject, simulated: false)
+            tester.userPreferences = tester.userPreferences.with(enableBuildSystemCaching: cachedBuildSystems)
 
             try tester.fs.createDirectory(srcRoot.join("Sources"), recursive: true)
             try tester.fs.write(srcRoot.join("Sources/main.swift"), contents: "")
@@ -114,7 +115,7 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
 
             var buildDescriptionID: BuildDescriptionID?
 
-            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
                 results.checkNoDiagnostics()
                 results.checkNote(.equal("Emplaced \(srcRoot.str)/build/Debug-iphonesimulator/AppTarget.app/Assets.car (for task: [\"LinkAssetCatalog\", \"\(srcRoot.str)/Sources/Assets.xcassets\"])"))
                 results.checkNote(.equal("Using stub executor library with Swift entry point. (for task: [\"ConstructStubExecutorLinkFileList\", \"\(srcRoot.str)/build/ProjectName.build/Debug-iphonesimulator/AppTarget.build/AppTarget-ExecutorLinkFileList-normal-arm64.txt\"])"))
@@ -336,9 +337,9 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
                 }
             }
 
-            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
+            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
 
-            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
                 results.checkNoDiagnostics()
                 results.checkNote(.equal("Emplaced \(srcRoot.str)/build/Debug-iphonesimulator/AppTarget.app/Assets.car (for task: [\"LinkAssetCatalog\", \"\(srcRoot.str)/Sources/Assets.xcassets\"])"))
                 results.checkNoNotes()
@@ -361,9 +362,9 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
                 results.checkNoTask()
             }
 
-            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
+            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
 
-            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
                 results.checkNoDiagnostics()
 
                 // Switching from preview to build should not have changed the build description
@@ -376,9 +377,9 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
                 results.checkNoTask()
             }
 
-            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
+            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .build(style: .buildOnly, skipDependencies: false), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
 
-            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+            try await tester.checkBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
                 results.checkNoDiagnostics()
 
                 // Switching from build to preview should not have changed the build description
@@ -391,7 +392,77 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
                 results.checkNoTask()
             }
 
-            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
+            try await tester.checkNullBuild(parameters: buildParameters, runDestination: .iOSSimulator, buildCommand: .preview(style: .xojit), persistent: !cachedBuildSystems, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs)
+        }
+    }
+
+    /// Test that building extra variants (e.g. sanitized ones) alongside a previews dylib build doesn't produce multiple commands for the same previews dylib outputs.
+    @Test(.requireSDKs(.macOS), .requireXcode26())
+    func previewsDylibWithMultipleBuildVariants() async throws {
+        try await withTemporaryDirectory { (tmpDirPath: Path) in
+            let srcRoot = tmpDirPath.join("srcroot")
+
+            let testProject = TestProject(
+                "ProjectName",
+                sourceRoot: srcRoot,
+                groupTree: TestGroup(
+                    "Sources", path: "Sources",
+                    children: [
+                        TestFile("main.swift"),
+                    ]
+                ),
+                buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: [
+                        "GENERATE_INFOPLIST_FILE": "YES",
+                        "PRODUCT_NAME": "$(TARGET_NAME)",
+                        "SDKROOT": "macosx",
+                        "SWIFT_VERSION": "5.0",
+                        "SWIFT_OPTIMIZATION_LEVEL": "-Onone",
+                        "SDK_STAT_CACHE_ENABLE": "NO",
+                        "SWIFT_ENABLE_EXPLICIT_MODULES": "NO",
+                        "PRODUCT_BUNDLE_IDENTIFIER": "com.test.ProjectName",
+                        "CODE_SIGN_IDENTITY": "-",
+                        "BUILD_VARIANTS": "normal asan",
+                        "ENABLE_XOJIT_PREVIEWS": "YES",
+                        "ENABLE_DEBUG_DYLIB": "YES",
+                        // Force building with the debug dylib on macOS.
+                        // Remove with: rdar://122644133 (Re-enable macOS preview dylib mode)
+                        "ENABLE_DEBUG_DYLIB_OVERRIDE": "YES",
+                    ])
+                ],
+                targets: [
+                    TestStandardTarget(
+                        "AppTarget",
+                        type: .application,
+                        buildPhases: [
+                            TestSourcesBuildPhase([
+                                TestBuildFile("main.swift"),
+                            ]),
+                        ]
+                    ),
+                ]
+            )
+
+            let core = try await getCore()
+            let tester = try await BuildOperationTester(core, testProject, simulated: false)
+
+            try tester.fs.createDirectory(srcRoot.join("Sources"), recursive: true)
+            try tester.fs.write(srcRoot.join("Sources/main.swift"), contents: "")
+
+            let provisioningInputs = ["AppTarget": ProvisioningTaskInputs(identityHash: "-", signedEntitlements: [:], simulatedEntitlements: [:])]
+            try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .macOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+                // The previews dylibs are only built for the normal variant, and the other variants link as plain executables.
+                results.checkTasks(.matchRuleType("Ld")) { tasks in
+                    #expect(tasks.filter { $0.ruleInfo[1].hasSuffix("/__preview.dylib") }.map { $0.ruleInfo.last } == ["normal"])
+                    #expect(tasks.filter { $0.ruleInfo[1].hasSuffix(".debug.dylib") }.map { $0.ruleInfo.last } == ["normal"])
+                    #expect(tasks.filter { $0.ruleInfo[1].hasSuffix("/AppTarget_asan") }.map { $0.ruleInfo.last } == ["asan"])
+                }
+                results.checkTasks(.matchRuleType("CodeSign")) { tasks in
+                    #expect(tasks.filter { $0.ruleInfo[1].hasSuffix("/__preview.dylib") }.count == 1)
+                    #expect(tasks.filter { $0.ruleInfo[1].hasSuffix(".debug.dylib") }.count == 1)
+                }
+                results.checkNoDiagnostics()
+            }
         }
     }
 
@@ -968,8 +1039,8 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
                 }
 
                 let previewInfoInput = TaskGeneratePreviewInfoInput.thunkInfo(sourceFile: srcRoot.join("Sources/main.swift"), thunkVariantSuffix: "selection")
-
-                try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .anyiOSDevice) { results in
+                let parameters = BuildParameters(configuration: "Debug", overrides: ["MODULE_CACHE_DIR": srcRoot.join("build/ModuleCache").str])
+                try await tester.checkBuild(parameters: parameters, runDestination: .anyiOSDevice) { results in
                     results.checkNoDiagnostics()
                     let buildDescription = results.buildDescription
                     let targets = buildDescription.allConfiguredTargets.sorted { $0.target.name < $1.target.name }
@@ -1408,6 +1479,7 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
             "-c",
             "-j\(ProcessInfo.processInfo.activeProcessorCount)",
             "-no-color-diagnostics",
+            ], explicitModuleBuild ? ["-clang-scanner-module-cache-path", "\(srcRoot.str)/build/ModuleCache"] : [], [
             "-serialize-diagnostics",
             "-Xcc", "-fmodules-prune-interval=86400", "-Xcc", "-fmodules-prune-after=345600",
             "-Xcc", "-iquote", "-Xcc", "\(srcRoot.str)/build/ProjectName.build/Debug-iphoneos/\(targetName).build/\(targetName)-generated-files.hmap",
@@ -1424,6 +1496,7 @@ fileprivate struct PreviewsBuildOperationTests: CoreBasedTests {
             "-experimental-emit-module-separately",
             "-disable-cmo",
             "-disable-bridging-pch",
+            "-module-cache-path", "\(srcRoot.str)/build/ModuleCache",
             "\(srcRoot.str)/build/ProjectName.build/Debug-iphoneos/\(targetName).build/Objects-normal/\(arch)/main.selection.preview-thunk.swift",
             "-o", "\(srcRoot.str)/build/ProjectName.build/Debug-iphoneos/\(targetName).build/Objects-normal/\(arch)/main.selection.preview-thunk.o",
             "-module-name", "\(targetName)_PreviewReplacement_main_selection",

@@ -60,7 +60,11 @@ fileprivate func getGeneratedBaselineFilePath(_ context: TaskProducerContext, _ 
 
 final class SwiftFrameworkABICheckerTaskProducer: PhasedTaskProducer, TaskProducer {
     override var defaultTaskOrderingOptions: TaskOrderingOptions {
-        return .immediate
+        // Nothing consumes the check's output, so it still runs and can fail the build without holding up postprocessing or downstream targets.
+        guard SWBFeatureFlag.enableSwiftABICheckOutsideTargetEnd.value, context.globalProductPlan.planRequest.buildRequest.useParallelTargets else {
+            return .immediate
+        }
+        return [.immediate, .excludedFromTargetEnd]
     }
 
     func generateTasks() async -> [any PlannedTask]
@@ -78,8 +82,8 @@ final class SwiftFrameworkABICheckerTaskProducer: PhasedTaskProducer, TaskProduc
         }
         let mode = scope.evaluate(BuiltinMacros.SWIFT_API_DIGESTER_MODE)
 
-        // All variants
-        let buildVariants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS)
+        // These steps use the installed module, which is only installed for some variants.
+        let buildVariants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS).filter { SwiftCompilerSpec.installsModuleFiles(forVariant: $0) }
 
         for variant in buildVariants {
             // Enter the per-variant scope.
@@ -155,8 +159,9 @@ class SwiftABIBaselineGenerationTaskProducer: PhasedTaskProducer, TaskProducer {
         }
         let mode = scope.evaluate(BuiltinMacros.SWIFT_API_DIGESTER_MODE)
 
-        // All variants
-        let buildVariants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS)
+        // These steps use the installed module, which is only installed for some variants.
+        let buildVariants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS).filter { SwiftCompilerSpec.installsModuleFiles(forVariant: $0) }
+
         for variant in buildVariants {
             // Enter the per-variant scope.
             let scope = scope.subscope(binding: BuiltinMacros.variantCondition, to: variant)

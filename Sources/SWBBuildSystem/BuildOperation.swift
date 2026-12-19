@@ -1502,6 +1502,60 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
 
     fileprivate let dynamicOperationContext: DynamicTaskOperationContext
 
+    /// The inputs to module cache pruning at the end of the build.
+    private struct ModuleCachePruningInputs {
+        var explicitModulesDirectories = Set<Path>()
+        var explicitModulesPruneAfter: TimeInterval = 604800  // 7 days default
+        var explicitModulesPruneInterval: TimeInterval = 86400 // 1 day default
+        var indexModuleCachePaths = Set<Path>()
+        var indexModulesPruneInterval = 0
+        var indexModulesPruneAfter = 0
+        var indexModulesPruneSchedules = Set<[Int]>()
+        var libclangPath: Path?
+
+        init(operation: BuildOperation, core: Core) {
+            for target in operation.buildDescription.targetTaskCounts.keys {
+                let targetSettings = operation.requestContext.getCachedSettings(target.parameters, target: target.target)
+                let scope = targetSettings.globalScope
+
+                explicitModulesDirectories.insert(scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_OUTPUT_PATH))
+                explicitModulesDirectories.insert(scope.evaluate(BuiltinMacros.SWIFT_EXPLICIT_MODULES_OUTPUT_PATH))
+                explicitModulesDirectories.insert(scope.evaluate(BuiltinMacros.SDK_EXPLICIT_MODULES_OUTPUT_PATH))
+                if let value = TimeInterval(scope.evaluate(BuiltinMacros.CLANG_MODULES_PRUNE_AFTER)) {
+                    explicitModulesPruneAfter = value
+                }
+                if let value = TimeInterval(scope.evaluate(BuiltinMacros.CLANG_MODULES_PRUNE_INTERVAL)) {
+                    explicitModulesPruneInterval = value
+                }
+
+                // Use the longest index module cache pruning schedule any target sets, independent of target order.
+                if operation.request.enableIndexBuildArena,
+                   scope.swiftBuildPrunesIndexModuleCache,
+                   let targetInterval = Int(scope.evaluate(BuiltinMacros.INDEX_MODULES_PRUNE_INTERVAL)),
+                   let targetExpiration = Int(scope.evaluate(BuiltinMacros.INDEX_MODULES_PRUNE_AFTER)) {
+                    indexModuleCachePaths.insert(scope.evaluate(BuiltinMacros.INDEX_MODULE_CACHE_DIR))
+                    indexModulesPruneInterval = max(indexModulesPruneInterval, targetInterval)
+                    indexModulesPruneAfter = max(indexModulesPruneAfter, targetExpiration)
+                    indexModulesPruneSchedules.insert([targetInterval, targetExpiration])
+                }
+
+                let configuredLibclangPath = scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_LIBCLANG_PATH)
+                if !configuredLibclangPath.isEmpty {
+                    libclangPath = Path(configuredLibclangPath)
+                } else if libclangPath == nil {
+                    for toolchain in targetSettings.toolchains {
+                        if let path = toolchain.librarySearchPaths.findLibrary(operatingSystem: core.hostOperatingSystem, basename: "clang") {
+                            libclangPath = path
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var moduleCachePruningInputs: ModuleCachePruningInputs
+
     /// Returns the delegate's `aggregatedCounters` in a thread-safe manner.
     func getAggregatedCounters() async -> [BuildOperationMetrics.Counter: Int] {
         return await queue.sync { self.operation.delegate.aggregatedCounters }
@@ -1518,8 +1572,9 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         self.priorBuildDescription = priorBuildDescription
         self._progressStatistics = BuildOperation.ProgressStatistics(numCommandsLowerBound: operation.buildDescription.targetTaskCounts.values.reduce(0, { $0 + $1 }))
         self.core = core
-        self.dynamicOperationContext = DynamicTaskOperationContext(core: core, definingTargetsByModuleName: operation.buildDescription.definingTargetsByModuleName)
+        self.dynamicOperationContext = DynamicTaskOperationContext(core: core, buildCommand: operation.request.buildCommand, definingTargetsByModuleName: operation.buildDescription.definingTargetsByModuleName)
         self.queue = SWBQueue(label: "SWBBuildSystem.OperationSystemAdaptor.queue", qos: operation.request.qos, autoreleaseFrequency: .workItem)
+        self.moduleCachePruningInputs = ModuleCachePruningInputs(operation: operation, core: core)
     }
 
     /// Reset the operation for a new build.
@@ -1527,13 +1582,15 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         self.operation = operation
         self.buildOutputDelegate = buildOutputDelegate
         self.priorBuildDescription = priorBuildDescription
+        self.moduleCachePruningInputs = ModuleCachePruningInputs(operation: operation, core: core)
 
         assert(commandOutputDelegates.isEmpty)
         commandOutputDelegates.removeAll()
         startedTargets.removeAll()
         preparedTaskCounts.removeAll()
         completedTaskCounts.removeAll()
-        await dynamicOperationContext.reset(completionToken: dynamicOperationContext.waitForCompletion())
+        incompleteSwiftDriverTaskCounts.removeAll()
+        await dynamicOperationContext.reset(buildCommand: operation.request.buildCommand, completionToken: dynamicOperationContext.waitForCompletion())
         await queue.sync {
             self.isCompleted = false
             self._progressStatistics.reset()
@@ -1603,6 +1660,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         }
         cleanupGlobalModuleCache()
         pruneExplicitPrecompiledModules()
+        pruneIndexModuleCache()
 
         await queue.sync {
             self.isCompleted = true
@@ -1621,7 +1679,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
             }
 
             // Reset the DynamicOperationContext to free cached info from the finished build.
-            self.dynamicOperationContext.reset(completionToken: completionToken)
+            self.dynamicOperationContext.reset(buildCommand: self.operation.request.buildCommand, completionToken: completionToken)
         }
     }
 
@@ -1712,43 +1770,34 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
     /// Uses the libclang clang_ModuleCache_prune API which removes stale .pcm files based on
     /// access time. Uses CLANG_MODULES_PRUNE_AFTER and CLANG_MODULES_PRUNE_INTERVAL.
     func pruneExplicitPrecompiledModules() {
-        var directories = Set<Path>()
-        var pruneAfter: TimeInterval = 604800  // 7 days default
-        var pruneInterval: TimeInterval = 86400 // 1 day default
-        var libclangPath: Path?
-        for target in operation.buildDescription.targetTaskCounts.keys {
-            let targetSettings = operation.requestContext.getCachedSettings(operation.request.parameters, target: target.target)
-            directories.insert(targetSettings.globalScope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_OUTPUT_PATH))
-            directories.insert(targetSettings.globalScope.evaluate(BuiltinMacros.SWIFT_EXPLICIT_MODULES_OUTPUT_PATH))
-            directories.insert(targetSettings.globalScope.evaluate(BuiltinMacros.SDK_EXPLICIT_MODULES_OUTPUT_PATH))
-            if let value = TimeInterval(targetSettings.globalScope.evaluate(BuiltinMacros.CLANG_MODULES_PRUNE_AFTER)) {
-                pruneAfter = value
-            }
-            if let value = TimeInterval(targetSettings.globalScope.evaluate(BuiltinMacros.CLANG_MODULES_PRUNE_INTERVAL)) {
-                pruneInterval = value
-            }
-            let configuredLibclangPath = targetSettings.globalScope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_LIBCLANG_PATH)
-            if !configuredLibclangPath.isEmpty {
-                libclangPath = Path(configuredLibclangPath)
-            } else if libclangPath == nil {
-                for toolchain in targetSettings.toolchains {
-                    if let path = toolchain.librarySearchPaths.findLibrary(operatingSystem: core.hostOperatingSystem, basename: "clang") {
-                        libclangPath = path
-                        break
-                    }
-                }
-            }
-        }
-
-        guard pruneAfter > 0 else {
+        let inputs = moduleCachePruningInputs
+        guard inputs.explicitModulesPruneAfter > 0 else {
             return
         }
+        pruneModuleCaches(inputs.explicitModulesDirectories, interval: Int(inputs.explicitModulesPruneInterval), expiration: Int(inputs.explicitModulesPruneAfter), ruleName: "PruneExplicitPrecompiledModules", executionDescription: "Prune stale explicit modules")
+    }
+
+    func pruneIndexModuleCache() {
+        guard operation.request.enableIndexBuildArena else {
+            return
+        }
+        let inputs = moduleCachePruningInputs
+        if inputs.indexModuleCachePaths.count > 1 {
+            buildOutputDelegate.warning("targets set different INDEX_MODULE_CACHE_DIR values; index builds should use one index module cache")
+        }
+        if inputs.indexModulesPruneSchedules.count > 1 {
+            buildOutputDelegate.warning("targets set different INDEX_MODULES_PRUNE_INTERVAL or INDEX_MODULES_PRUNE_AFTER values; the index module cache is pruned with the longest (\(inputs.indexModulesPruneInterval) s, \(inputs.indexModulesPruneAfter) s)")
+        }
+        pruneModuleCaches(inputs.indexModuleCachePaths, interval: inputs.indexModulesPruneInterval, expiration: inputs.indexModulesPruneAfter, ruleName: "PruneIndexModuleCache", executionDescription: "Prune stale index modules")
+    }
+
+    private func pruneModuleCaches(_ directories: Set<Path>, interval: Int, expiration: Int, ruleName: String, executionDescription: String) {
         let existingDirectories = directories.filter { !$0.isEmpty && operation.fs.exists($0) }
         guard !existingDirectories.isEmpty else {
             return
         }
 
-        guard let libclangPath,
+        guard let libclangPath = moduleCachePruningInputs.libclangPath,
               let libclang = core.lookupLibclang(path: libclangPath).libclang,
               libclang.supportsModuleCachePruning else {
             return
@@ -1756,15 +1805,15 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
 
         for dirPath in existingDirectories {
             let signatureCtx = InsecureHashContext()
-            signatureCtx.add(string: "PruneExplicitPrecompiledModules")
+            signatureCtx.add(string: ruleName)
             signatureCtx.add(string: dirPath.str)
             let signature = signatureCtx.signature
 
-            withActivity(ruleInfo: "PruneExplicitPrecompiledModules \(dirPath.str)", executionDescription: "Prune stale explicit modules at \(dirPath.str)", signature: signature, target: nil, parentActivity: nil) { _ in
+            withActivity(ruleInfo: "\(ruleName) \(dirPath.str)", executionDescription: "\(executionDescription) at \(dirPath.str)", signature: signature, target: nil, parentActivity: nil) { _ in
                 libclang.pruneModuleCache(
                     path: dirPath.str,
-                    interval: Int(pruneInterval),
-                    expiration: Int(pruneAfter)
+                    interval: interval,
+                    expiration: expiration
                 )
                 return .succeeded
             }
@@ -1804,6 +1853,11 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
     /// Access to this variable should be protected by the delegate queue.
     private var completedTaskCounts: [ConfiguredTarget.GUID: Int] = [:]
 
+    /// The number of each Swift driver's static tasks that haven't completed yet, by the driver's identifier.
+    ///
+    /// Access to this variable should be protected by the delegate queue.
+    private var incompleteSwiftDriverTaskCounts: [String: Int] = [:]
+
     /// Update the count of started associated tasks for a target.
     private func preparingTaskForTarget(_ target: ConfiguredTarget) {
         let count = (preparedTaskCounts[target.guid] ?? 0) + 1
@@ -1812,6 +1866,20 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         // If this was the first task, then note that target preparation has started.
         if count == 1 {
             operation.delegate.targetPreparationStarted(operation, configuredTarget: target)
+        }
+    }
+
+    /// Once every static task of a Swift driver has completed, starts writing its incremental build state, so the
+    /// write overlaps the target's remaining tasks, such as linking and signing, instead of following them.
+    private func completedSwiftDriverTask(_ task: any ExecutableTask) {
+        guard !operation.mayBuildMultipleNodes, let target = task.forTarget,
+              let identifier = (task.payload as? SwiftTaskPayload)?.driverPayload?.uniqueID,
+              let incompleteCount = incompleteSwiftDriverTaskCounts[identifier] ?? operation.buildDescription.taskStore.swiftDriverTaskCounts(for: target)[identifier] else {
+            return
+        }
+        incompleteSwiftDriverTaskCounts[identifier] = incompleteCount - 1
+        if incompleteCount == 1 {
+            dynamicOperationContext.swiftModuleDependencyGraph.beginCleanUp(key: identifier)
         }
     }
 
@@ -1858,7 +1926,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
 
         // Once a target finishes, we can clean up the associated Swift driver memory
         // First, give it a chance to write out incremental state
-        for identifier in operation.buildDescription.taskStore.swiftDriverIdentifiers(for: target) {
+        for identifier in operation.buildDescription.taskStore.swiftDriverTaskCounts(for: target).keys {
             for diagnostic in dynamicOperationContext.swiftModuleDependencyGraph.cleanUp(key: identifier) {
                 buildOutputDelegate.emit(diagnostic)
             }
@@ -1958,6 +2026,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
                 self._progressStatistics.numCommandsCompleted += 1
                 self.operation.delegate.taskUpToDate(self.operation, taskIdentifier: TaskIdentifier(command: command), task: task)
                 if !task.isDynamic {
+                    self.completedSwiftDriverTask(task)
                     task.forTarget.map(self.completedTaskForTarget)
                 }
 
@@ -1965,6 +2034,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
                 self._progressStatistics.numCommandsActivelyScanning -= 1
                 self._progressStatistics.numCommandsCompleted += 1
                 if !task.isDynamic {
+                    self.completedSwiftDriverTask(task)
                     task.forTarget.map(self.completedTaskForTarget)
                 }
             @unknown default:

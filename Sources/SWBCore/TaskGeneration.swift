@@ -587,7 +587,7 @@ public struct TaskOrderingOptions: OptionSet, CustomDebugStringConvertible, Send
 
     public static let outputForCASSandbox = TaskOrderingOptions(1 << 1)
 
-    public static let objcOutputForCASSandbox = TaskOrderingOptions(1 << 11)
+    public static let objcOutputForCASSandbox = TaskOrderingOptions(1 << 12)
 
     /// Tasks for compiling an indexable source file.
     public static let compilationForIndexableSourceFile = TaskOrderingOptions(1 << 2)
@@ -623,10 +623,14 @@ public struct TaskOrderingOptions: OptionSet, CustomDebugStringConvertible, Send
     /// Tasks that build a target's explicit module dependencies for index preparation; the target's own 'prepare-for-index' marker is ordered after them.
     public static let explicitModulesForIndex = TaskOrderingOptions(1 << 11)
 
+    /// Tasks that neither the target-end gate nor their producer's phase-end gate waits for.
+    public static let excludedFromTargetEnd = TaskOrderingOptions(1 << 13)
+
     public var debugDescription: String {
         return "<TaskOrderingOptions [" + [
             "compilation": .compilation,
             "outputForCASSandbox": .outputForCASSandbox,
+            "objcOutputForCASSandbox": .objcOutputForCASSandbox,
             "compilationForIndexableSourceFile": .compilationForIndexableSourceFile,
             "linking": .linking,
 
@@ -639,6 +643,7 @@ public struct TaskOrderingOptions: OptionSet, CustomDebugStringConvertible, Send
             "scanning": .scanning,
             "ignorePhaseOrdering": .ignorePhaseOrdering,
             "explicitModulesForIndex": .explicitModulesForIndex,
+            "excludedFromTargetEnd": .excludedFromTargetEnd,
             ].compactMap { (description, rawValue) -> String? in
                 return self.contains(rawValue) ? description : nil
         }.joined(separator: ", ") + "]>"
@@ -1455,7 +1460,7 @@ extension TaskOutputParserDelegate {
         throw StubError.error("unable to find libclang in any registered toolchain")
     }
 
-    @discardableResult func processSerializedDiagnostics(at path: Path, workingDirectory: Path, workspaceContext: WorkspaceContext, attachmentInfo: LibclangDiagnosticAttachmentInfo?) -> [Diagnostic] {
+    @discardableResult package func processSerializedDiagnostics(at path: Path, workingDirectory: Path, workspaceContext: WorkspaceContext, attachmentInfo: LibclangDiagnosticAttachmentInfo?) -> [Diagnostic] {
         let serializedDiagnostics = readSerializedDiagnostics(at: path, workingDirectory: workingDirectory, workspaceContext: workspaceContext, attachmentInfo: attachmentInfo)
         serializedDiagnostics.forEach(diagnosticsEngine.emit)
         return serializedDiagnostics

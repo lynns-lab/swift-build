@@ -383,8 +383,12 @@ public final class BuiltinMacros {
     public static let ENABLE_CLOUD_SIGNING = BuiltinMacros.declareBooleanMacro("ENABLE_CLOUD_SIGNING")
 
     public static let ENABLE_GENERIC_TASK_CACHING = BuiltinMacros.declareBooleanMacro("ENABLE_GENERIC_TASK_CACHING")
+    public static let ENABLE_ACTOOL_TASK_CACHING = BuiltinMacros.declareBooleanMacro("ENABLE_ACTOOL_TASK_CACHING")
+    public static let ENABLE_IBTOOL_TASK_CACHING = BuiltinMacros.declareBooleanMacro("ENABLE_IBTOOL_TASK_CACHING")
+    public static let ENABLE_REALITYTOOL_TASK_CACHING = BuiltinMacros.declareBooleanMacro("ENABLE_REALITYTOOL_TASK_CACHING")
     public static let GENERIC_TASK_CACHE_ENABLE_DIAGNOSTIC_REMARKS = BuiltinMacros.declareBooleanMacro("GENERIC_TASK_CACHE_ENABLE_DIAGNOSTIC_REMARKS")
     public static let GENERIC_TASK_CACHE_PRESERVE_SANDBOX_DIR = BuiltinMacros.declareBooleanMacro("GENERIC_TASK_CACHE_PRESERVE_SANDBOX_DIR")
+    public static let GENERIC_TASK_CACHE_VERIFY_CACHE_HITS = BuiltinMacros.declareBooleanMacro("GENERIC_TASK_CACHE_VERIFY_CACHE_HITS")
 
     // MARK: App Sandbox Settings
     public static let ENABLE_APP_SANDBOX = BuiltinMacros.declareBooleanMacro("ENABLE_APP_SANDBOX")
@@ -690,6 +694,8 @@ public final class BuiltinMacros {
     public static let EMBEDDED_PROFILE_NAME = BuiltinMacros.declareStringMacro("EMBEDDED_PROFILE_NAME")
     public static let EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES = BuiltinMacros.declareStringListMacro("EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES")
     public static let EMIT_SARIF_DIAGNOSTICS_FILE = BuiltinMacros.declareBooleanMacro("EMIT_SARIF_DIAGNOSTICS_FILE")
+    public static let SWIFT_EMIT_SARIF_DIAGNOSTICS = BuiltinMacros.declareBooleanMacro("SWIFT_EMIT_SARIF_DIAGNOSTICS")
+    public static let SWIFT_SERIALIZE_DIAGNOSTICS_SARIF_PATH = BuiltinMacros.declarePathMacro("SWIFT_SERIALIZE_DIAGNOSTICS_SARIF_PATH")
     public static let EMIT_FRONTEND_COMMAND_LINES = BuiltinMacros.declareBooleanMacro("EMIT_FRONTEND_COMMAND_LINES")
     public static let ENABLE_APPINTENTS_DEPLOYMENT_AWARE_PROCESSING = BuiltinMacros.declareBooleanMacro("ENABLE_APPINTENTS_DEPLOYMENT_AWARE_PROCESSING")
     public static let ENABLE_ADDITIONAL_CODESIGN_INPUT_TRACKING = BuiltinMacros.declareBooleanMacro("ENABLE_ADDITIONAL_CODESIGN_INPUT_TRACKING")
@@ -1852,6 +1858,8 @@ public final class BuiltinMacros {
         EMBEDDED_PROFILE_NAME,
         EMBED_PACKAGE_RESOURCE_BUNDLE_NAMES,
         EMIT_SARIF_DIAGNOSTICS_FILE,
+        SWIFT_EMIT_SARIF_DIAGNOSTICS,
+        SWIFT_SERIALIZE_DIAGNOSTICS_SARIF_PATH,
         EMIT_FRONTEND_COMMAND_LINES,
         ENABLE_APPINTENTS_DEPLOYMENT_AWARE_PROCESSING,
         ENABLE_ADDRESS_SANITIZER,
@@ -1867,8 +1875,12 @@ public final class BuiltinMacros {
         ENABLE_DEFAULT_SEARCH_PATHS_IN_SWIFT_INCLUDE_PATHS,
         ENABLE_CLOUD_SIGNING,
         ENABLE_GENERIC_TASK_CACHING,
+        ENABLE_ACTOOL_TASK_CACHING,
+        ENABLE_IBTOOL_TASK_CACHING,
+        ENABLE_REALITYTOOL_TASK_CACHING,
         GENERIC_TASK_CACHE_ENABLE_DIAGNOSTIC_REMARKS,
         GENERIC_TASK_CACHE_PRESERVE_SANDBOX_DIR,
+        GENERIC_TASK_CACHE_VERIFY_CACHE_HITS,
         ENABLE_HARDENED_RUNTIME,
         ENABLE_HEADER_DEPENDENCIES,
         ENABLE_LIBRARY_VALIDATION,
