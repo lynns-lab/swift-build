@@ -48,10 +48,10 @@ defaults:
 jobs:
   build:
     name: Build service and test selection CLI
-    # Build once, then exercise this same artifact with each client Xcode.
+    # The compatibility and installation jobs test the same archive.
     runs-on: >-
       ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
-          !inputs.revision && 'xcode-runnerkit-public' || 'xcode-27' }}
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 180
     outputs:
       artifact_id: ${{ steps.binary.outputs.artifact-id }}
@@ -96,9 +96,11 @@ jobs:
           retention-days: 35
 
   compatibility:
-    name: IPC compatibility (xcode-27)
+    name: Xcode IPC and SwiftPM compatibility
     needs: build
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -110,16 +112,19 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           digest-mismatch: error
           path: ${{ runner.temp }}/custom-service-release
-      - name: Test Xcode IPC and SwiftPM compatibility
+      - name: Verify the archive with the selected Xcode
         run: |
           sw_vers
-          python3 Utilities/CustomXcodeBuildService/Distribution/verify_xcodes.py \
+          python3 Utilities/CustomXcodeBuildService/Distribution/release.py verify \
             --release-dir "$RUNNER_TEMP/custom-service-release"
 
   installation:
     name: Install with ${{ matrix.manager }}
     needs: build
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ matrix.manager == 'mise' &&
+          github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -161,7 +166,9 @@ jobs:
     name: Required distribution checks
     needs: [build, compatibility, installation]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Require build, compatibility, and both installation paths

@@ -232,8 +232,8 @@ their child processes.
 
 The service's dependencies are pinned in `Distribution/ServiceDependencies.resolved`.
 
-CI builds one archive per run. In this fork, pull requests and manual checks
-use a disposable `xcode-runnerkit-public` VM. Release builds use `xcode-27`.
-The `xcode-27` runner checks the archive with each installed Xcode 27 release
-and the latest installed Xcode 27 beta. Separate jobs on the same image
-verify installation with Homebrew and mise.
+For pull requests, manual checks and releases, CI builds one archive on a
+disposable `xcode-runnerkit-public` VM. A fresh VM tests the archive with
+its selected Xcode and SwiftPM. Another VM installs the same archive with
+mise from a local HTTP server. The Homebrew check runs on GitHub's
+`xcode-27` image.
