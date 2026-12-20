@@ -19,6 +19,9 @@ Xcode のビルドサービスを、このフォーク（[lynns-lab/swift-build]
 
 ## Homebrew でインストールする
 
+`brew tap` の結果に `lynnswap/tap` があり、`lynns-lab/tap` がない場合は、
+同じ tap を二重に登録しないよう、以下のコマンドで `lynns-lab/tap` を `lynnswap/tap` に置き換えてください。
+
 1. パッケージをインストールします。
 
    ```sh

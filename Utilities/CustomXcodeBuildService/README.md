@@ -27,6 +27,9 @@ Ways to get it:
 
 ## Install with Homebrew
 
+If `brew tap` lists `lynnswap/tap` but not `lynns-lab/tap`, use
+`lynnswap/tap` in the commands below to avoid adding the same tap twice.
+
 1. Install the package.
 
    ```sh
