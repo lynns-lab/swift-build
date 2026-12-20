@@ -15,7 +15,7 @@ environments, and stays after you log in again. Xcode itself is not modified.
 Requirements:
 
 - An Apple silicon Mac with macOS 26 or later
-- Xcode (CI checks compatibility with the Xcode version selected in the test VM)
+- Xcode
 
 Ways to get it:
 
@@ -244,6 +244,5 @@ stays installed.
 
 ## More information
 
-- [Guide](GUIDE.md): how it works, reading `status`, troubleshooting, and tests
-- [Release process](RELEASING.md), for maintainers
+- [Guide](GUIDE.md): how it works, reading `status`, troubleshooting, and package verification
 - `custom-xcode-build-service --help`: all commands

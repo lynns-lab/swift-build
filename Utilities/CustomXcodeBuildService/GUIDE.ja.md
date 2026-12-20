@@ -94,7 +94,7 @@ gh release verify-asset vX.Y.Z custom-xcode-build-service-darwin-arm64.tar.gz -R
 | `--revision` | ビルドするコミット。既定値は `HEAD` |
 | `--jobs` | 並列で実行するビルドジョブの数。既定値は 2 |
 
-選択する前にビルドを確かめるには、その `payload` ディレクトリに対して `verify-payload` を実行します。選択は変わりません。確認する内容は[テストの節](#コマンドと配布物をテストする)で説明しています。
+選択する前にビルドを確かめるには、その `payload` ディレクトリに対して `verify-payload` を実行します。選択は変わりません。詳しくは[インストールしたパッケージの動作を確認する](#インストールしたパッケージの動作を確認する)を参照してください。
 
 ```sh
 python3 Utilities/CustomXcodeBuildService/Distribution/release.py verify-payload \
@@ -122,18 +122,7 @@ python3 Utilities/CustomXcodeBuildService/Distribution/release.py verify-payload
 
 `use custom` は、選択を新しいパッケージに移し、古いコマンドのリンクを削除します。古いファイルは残るので、実行中のサービスは動き続けます。それらのサービスをすぐに止めたい場合は、ビルドが終わってから、手順 2 で `use custom --reload` を実行します。移行に失敗した場合、コマンドは変更を元に戻します。
 
-## コマンドと配布物をテストする
-
-コマンドはリポジトリのルートで実行します。
-
-管理コマンドと配布スクリプトのテスト:
-
-```sh
-(cd Utilities/CustomXcodeBuildService && xcodebuild test \
-  -scheme CustomXcodeBuildService -testPlan CustomXcodeBuildService \
-  -destination 'platform=macOS,arch=arm64')
-python3 -m unittest discover -s Utilities/CustomXcodeBuildService/Distribution/tests -p 'test_*.py'
-```
+## インストールしたパッケージの動作を確認する
 
 `release.py verify-payload --payload <パッケージ>` は、インストール済みのパッケージに対してスモークテストを実行します。構成と署名を確認し、そのパッケージのサービスを使って Xcode のビルドとパッケージのテストを実行します。さらに、サービスのパスを設定した状態でも `swift build`、`swift run`、`swift test` が動くことを確かめます。これらのコマンドでは、SwiftPM は内蔵のエンジンを使います。`<パッケージ>` には次のパスを指定します。
 
@@ -143,26 +132,4 @@ python3 -m unittest discover -s Utilities/CustomXcodeBuildService/Distribution/t
 
 `brew test custom-xcode-build-service` が確認するのは、バージョンとヘルプの出力だけです。Xcode がパッケージのマニフェストを読み込むには専用のサンドボックスが必要なので、Xcode との結合テストは Homebrew のテスト用サンドボックスの外で、`verify-payload` が実行します。
 
-リリース用のアーカイブをテストするには、ローカルビルドからリリースのアセットを作ります。
-
-```sh
-python3 Utilities/CustomXcodeBuildService/Distribution/release.py package \
-  --build-dir /path/to/build --output-dir /path/to/release
-```
-
-作ったディレクトリを指定して、`Utilities/CustomXcodeBuildService/Distribution` にある次のスクリプトを実行します。
-
-| コマンド | 確認する内容 |
-| --- | --- |
-| `release.py verify --release-dir /path/to/release` | 選択中の Xcode で、チェックサム、アーカイブの構成、署名を確認し、スモークテストを実行する |
-| `verify_xcodes.py --release-dir /path/to/release` | 同じ確認を、`/Applications` にある Xcode 27 の各リリース版と最新の Xcode 27 ベータ版で実行する |
-| `test-homebrew.sh /path/to/release` | Homebrew でアーカイブをインストールし、`verify-payload` を実行する。パッケージがインストール済みの場合は実行しない |
-| `test-mise.py /path/to/release` | 一時ディレクトリを使って mise でアーカイブをインストールし、`verify-payload` を実行する |
-
-どの確認も、選択は変えません。サービスのパスを設定するのは、確認で起動する子プロセスだけです。
-
-サービスが依存するパッケージのバージョンは、`Distribution/ServiceDependencies.resolved` で固定しています。
-
-プルリクエスト、手動検証、リリースのいずれでも、CI は `xcode-runnerkit-public` の VM でアーカイブを 1 つビルドします。互換性の検証には別の VM を使い、そこで選択されている Xcode と SwiftPM で同じアーカイブを検証します。
-
-mise の検証では専用の VM を起動し、VM 内の HTTP サーバーから同じアーカイブをインストールします。Homebrew でのインストールは GitHub ホストの `xcode-27` ランナーで検証します。
+サービスのパスが設定されるのは、動作確認のために起動する子プロセスだけです。選択中のサービスは変わりません。

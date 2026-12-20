@@ -147,8 +147,7 @@ Options of `release.py build`:
 | `--jobs` | Number of parallel build jobs. The default is 2. |
 
 To check a build before you select it, run `verify-payload` against its
-`payload` directory. Your selection does not change. The
-[tests section](#test-the-command-and-the-distribution) describes what it checks.
+`payload` directory. Your selection does not change. See [Verify an installed package](#verify-an-installed-package) for details.
 
 ```sh
 python3 Utilities/CustomXcodeBuildService/Distribution/release.py verify-payload \
@@ -182,18 +181,7 @@ link. The old files stay so that running services keep working. To stop those
 services right away, finish builds and run `use custom --reload` in step 2. If
 the migration fails, the command rolls back its changes.
 
-## Test the command and the distribution
-
-Run these commands from the repository root.
-
-Tests for the management command and the distribution scripts:
-
-```sh
-(cd Utilities/CustomXcodeBuildService && xcodebuild test \
-  -scheme CustomXcodeBuildService -testPlan CustomXcodeBuildService \
-  -destination 'platform=macOS,arch=arm64')
-python3 -m unittest discover -s Utilities/CustomXcodeBuildService/Distribution/tests -p 'test_*.py'
-```
+## Verify an installed package
 
 `release.py verify-payload --payload <package>` runs smoke tests against an
 installed package. It checks the layout and signatures, runs Xcode builds and
@@ -210,30 +198,4 @@ uses its own engine for these commands. Use one of these paths as `<package>`:
 Xcode's package manifest loader needs its own sandbox, so the Xcode integration
 tests run in `verify-payload`, outside Homebrew's test sandbox.
 
-To test the release archive, create the release assets from a local build:
-
-```sh
-python3 Utilities/CustomXcodeBuildService/Distribution/release.py package \
-  --build-dir /path/to/build --output-dir /path/to/release
-```
-
-Then run the scripts in `Utilities/CustomXcodeBuildService/Distribution` with the
-release directory:
-
-| Command | What it checks |
-| --- | --- |
-| `release.py verify --release-dir /path/to/release` | Checksums, archive layout, signatures, and smoke tests with the selected Xcode |
-| `verify_xcodes.py --release-dir /path/to/release` | The same checks with each Xcode 27 release in `/Applications` and the latest installed Xcode 27 beta |
-| `test-homebrew.sh /path/to/release` | Installs the archive with Homebrew, then runs `verify-payload`. It refuses to run if the package is already installed. |
-| `test-mise.py /path/to/release` | Installs the archive with mise in temporary directories, then runs `verify-payload` |
-
-None of these checks change your selection. They set the service path only for
-their child processes.
-
-The service's dependencies are pinned in `Distribution/ServiceDependencies.resolved`.
-
-For pull requests, manual checks and releases, CI builds one archive on a
-disposable `xcode-runnerkit-public` VM. A fresh VM tests the archive with
-its selected Xcode and SwiftPM. Another VM installs the same archive with
-mise from a local HTTP server. The Homebrew check runs on GitHub's
-`xcode-27` image.
+The check sets the service path only for its child processes. Your selection stays in effect.
