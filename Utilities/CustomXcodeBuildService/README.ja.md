@@ -9,7 +9,7 @@ Xcode のビルドサービスを、このフォーク（[lynns-lab/swift-build]
 動作環境:
 
 - macOS 26 以降の Apple Silicon 搭載 Mac
-- Xcode（CI では検証用 VM で選択されている Xcode との互換性を確認します）
+- Xcode
 
 入手方法:
 
@@ -18,6 +18,9 @@ Xcode のビルドサービスを、このフォーク（[lynns-lab/swift-build]
 - [ローカルビルド](#ローカルでビルドして使う): リリース前の変更を試す
 
 ## Homebrew でインストールする
+
+`brew tap` の結果に `lynnswap/tap` があり、`lynns-lab/tap` がない場合は、
+同じ tap を二重に登録しないよう、以下のコマンドで `lynns-lab/tap` を `lynnswap/tap` に置き換えてください。
 
 1. パッケージをインストールします。
 
@@ -188,6 +191,5 @@ Xcode などのアプリを[起動し直します](#切り替えと再起動)。
 
 ## 詳しい情報
 
-- [ガイド](GUIDE.ja.md): 仕組み、`status` の読み方、トラブルシューティング、テスト
-- [リリース手順](RELEASING.md)（メンテナー向け、英語のみ）
+- [ガイド](GUIDE.ja.md): 仕組み、`status` の読み方、トラブルシューティング、パッケージの動作確認
 - `custom-xcode-build-service --help`: すべてのコマンド
