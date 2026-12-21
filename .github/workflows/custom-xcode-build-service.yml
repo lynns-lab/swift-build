@@ -122,8 +122,7 @@ jobs:
     name: Install with ${{ matrix.manager }}
     needs: build
     runs-on: >-
-      ${{ matrix.manager == 'mise' &&
-          github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
+      ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
           'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 30
     strategy:
@@ -140,6 +139,11 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: ${{ runner.temp }}/custom-service-release
           digest-mismatch: error
+      - name: Prepare Homebrew without sudo in the public VM
+        if: matrix.manager == 'homebrew' && runner.environment == 'self-hosted'
+        run: |
+          git clone --filter=blob:none https://github.com/Homebrew/brew.git "$HOME/homebrew"
+          echo "$HOME/homebrew/bin" >> "$GITHUB_PATH"
       - uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
         if: matrix.manager == 'homebrew'
         with:
