@@ -124,15 +124,6 @@
 
             __IS_NOT_MACOS = "$(__IS_NOT_MACOS_$(PLATFORM_NAME):default=YES)";
             __IS_NOT_MACOS_macosx = NO;
-
-            TESTING_FRAMEWORK_MODULE_ALIAS_FLAGS = (
-                "-module-alias",
-                "Testing=_Testing_Unavailable",
-            );
-            OTHER_SWIFT_FLAGS = (
-                "$(inherited)",
-                "$(TESTING_FRAMEWORK_MODULE_ALIAS_FLAGS)",
-            );
         };
         PackageTypes = (
             com.apple.package-type.bundle.unit-test

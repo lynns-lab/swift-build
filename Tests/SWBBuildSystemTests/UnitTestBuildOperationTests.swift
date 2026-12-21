@@ -1228,7 +1228,11 @@ fileprivate struct UnitTestBuildOperationTests: CoreBasedTests {
                 stream <<< "func foo(){}"
             }
             try await tester.fs.writeFileContents(testWorkspace.sourceRoot.join("aProject/TestOne.swift")) { stream in
-                stream <<< "func testFoo(){}"
+                stream <<< """
+                import Testing
+
+                @Test func testFoo() {}
+                """
             }
             try await tester.fs.writePlist(testWorkspace.sourceRoot.join("aProject/AppTarget-Info.plist"), .plDict([:]))
             try await tester.fs.writePlist(testWorkspace.sourceRoot.join("aProject/UITestTarget-Info.plist"), .plDict([:]))
