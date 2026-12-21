@@ -47,8 +47,7 @@ defaults:
 
 jobs:
   build:
-    name: Build service and test selection CLI
-    # The compatibility and installation jobs test the same archive.
+    name: Required distribution checks
     runs-on: >-
       ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
           'xcode-runnerkit-public' || 'xcode-27' }}
@@ -95,88 +94,37 @@ jobs:
           compression-level: 0
           retention-days: 35
 
-  compatibility:
-    name: Xcode IPC and SwiftPM compatibility
-    needs: build
-    runs-on: >-
-      ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'xcode-27' }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          digest-mismatch: error
-          path: ${{ runner.temp }}/custom-service-release
-      - name: Verify the archive with the selected Xcode
+      - name: Verify Xcode IPC and SwiftPM compatibility
         run: |
           sw_vers
           python3 Utilities/CustomXcodeBuildService/Distribution/release.py verify \
             --release-dir "$RUNNER_TEMP/custom-service-release"
 
-  installation:
-    name: Install with ${{ matrix.manager }}
-    needs: build
-    runs-on: >-
-      ${{ matrix.manager == 'mise' &&
-          github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'xcode-27' }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        manager: [homebrew, mise]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.revision || github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          path: ${{ runner.temp }}/custom-service-release
-          digest-mismatch: error
-      - uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
-        if: matrix.manager == 'homebrew'
-        with:
-          token: ${{ github.token }}
       - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
-        if: matrix.manager == 'mise'
+        id: mise
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
         with:
           version: 2026.10.3
           sha256: 0999bd4943523ccdbd149b5ad4080281536801b3f6406ac4495699bd0310969c
           install: false
           cache: false
-      - name: Install and verify the candidate archive
+      - name: Install and verify with mise
+        if: ${{ !cancelled() && steps.mise.outcome == 'success' }}
         env:
-          MANAGER: ${{ matrix.manager }}
           MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          if [[ "$MANAGER" == mise ]]; then
-            python3 Utilities/CustomXcodeBuildService/Distribution/test-mise.py "$RUNNER_TEMP/custom-service-release"
-          else
-            bash Utilities/CustomXcodeBuildService/Distribution/test-homebrew.sh "$RUNNER_TEMP/custom-service-release"
-          fi
+        run: python3 Utilities/CustomXcodeBuildService/Distribution/test-mise.py "$RUNNER_TEMP/custom-service-release"
 
-  checks:
-    name: Required distribution checks
-    needs: [build, compatibility, installation]
-    if: always()
-    runs-on: >-
-      ${{ github.repository_id == '1355506289' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    steps:
-      - name: Require build, compatibility, and both installation paths
-        env:
-          BUILD_RESULT: ${{ needs.build.result }}
-          COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
-          INSTALLATION_RESULT: ${{ needs.installation.result }}
+      - name: Prepare Homebrew without sudo in the public VM
+        id: brew-prefix
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' && runner.environment == 'self-hosted' }}
         run: |
-          test "$BUILD_RESULT" = success
-          test "$COMPATIBILITY_RESULT" = success
-          test "$INSTALLATION_RESULT" = success
+          git clone --filter=blob:none https://github.com/Homebrew/brew.git "$HOME/homebrew"
+          echo "$HOME/homebrew/bin" >> "$GITHUB_PATH"
+      - uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
+        id: homebrew
+        if: ${{ !cancelled() && steps.binary.outcome == 'success' && steps.brew-prefix.outcome != 'failure' }}
+        with:
+          token: ${{ github.token }}
+      - name: Install and verify with Homebrew
+        if: ${{ !cancelled() && steps.homebrew.outcome == 'success' }}
+        run: bash Utilities/CustomXcodeBuildService/Distribution/test-homebrew.sh "$RUNNER_TEMP/custom-service-release"
