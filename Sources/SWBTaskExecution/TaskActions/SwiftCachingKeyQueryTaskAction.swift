@@ -56,7 +56,9 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
             do {
                 // Request global query to get maximum search space that the database supports
                 for cacheKey in key.cacheKeys {
-                    let cacheHit = try await cas.queryCacheKey(cacheKey, globally: true) != nil
+                    let cacheHit = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
+                        try await cas.queryCacheKey(cacheKey, globally: true) != nil
+                    }
                     if key.casOptions.enableDiagnosticRemarks {
                         outputDelegate.note("cache key query \(cacheHit ? "hit" : "miss")")
                     }
@@ -65,6 +67,8 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
                         return .succeeded
                     }
                 }
+            } catch is CancellationError where Task.isCancelled {
+                return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
                 outputDelegate.warning(error.localizedDescription)

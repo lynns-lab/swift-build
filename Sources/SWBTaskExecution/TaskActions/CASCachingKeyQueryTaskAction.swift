@@ -57,12 +57,16 @@ public final class CASCachingKeyQueryTaskAction: TaskAction, BuildValueValidatin
             let dataID: ToolchainDataID?
             do {
                 if key.casOptions.enableDetachedKeyQueries {
-                    dataID = try await cas.lookupCachedObjectGlobally(for: keyID)
+                    dataID = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
+                        try await cas.lookupCachedObjectGlobally(for: keyID)
+                    }
                 } else {
                     // Sync call; key queries are expected to be local and fast (~2ms) and an await call here
                     // just introduces artificial latency, making the execution duration 2.5x slower.
                     dataID = try cas.lookupCachedObject(for: keyID, globally: true)
                 }
+            } catch is CancellationError where Task.isCancelled {
+                return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
                 outputDelegate.warning(error.localizedDescription)

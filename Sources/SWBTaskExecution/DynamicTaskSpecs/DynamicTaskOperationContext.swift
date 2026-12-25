@@ -16,7 +16,27 @@ package import SWBCAS
 package import SWBUtil
 import Synchronization
 
+/// One queue per build lets key queries overlap compilation without overwhelming
+/// the service when a hit fans out into many concurrent output downloads.
+package struct CompilationCacheReads: Sendable {
+    private let queue: AsyncOperationQueue?
+
+    package init() {
+        let limit = SWBUtil.UserDefaults.compilationCachingMaxConcurrentReads
+        queue = limit > 0 ? AsyncOperationQueue(concurrentTasks: limit) : nil
+    }
+
+    package func perform<T>(_ operation: () async throws -> sending T) async throws -> T {
+        guard let queue else { return try await operation() }
+        return try await queue.withOperation {
+            try Task.checkCancellation()
+            return try await operation()
+        }
+    }
+}
+
 public final class DynamicTaskOperationContext {
+    package let compilationCacheReads = CompilationCacheReads()
     private let core: Core
     package private(set) var clangModuleDependencyGraph: ClangModuleDependencyGraph
     package private(set) var swiftModuleDependencyGraph: SwiftModuleDependencyGraph

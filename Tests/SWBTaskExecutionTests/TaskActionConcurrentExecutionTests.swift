@@ -12,9 +12,38 @@
 
 import Testing
 import SWBTaskExecution
+@_spi(Testing) import SWBUtil
 
 @Suite
 fileprivate struct TaskActionConcurrentExecutionTests {
+    @Test
+    func cancelledCacheReadDoesNotConsumeTheNextSlot() async throws {
+        let reads = UserDefaults.withEnvironment(["CompilationCachingMaxConcurrentReads": "1"]) {
+            CompilationCacheReads()
+        }
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let first = Task {
+            try await reads.perform {
+                started.continuation.finish()
+                for await _ in release.stream {}
+                throw CancellationError()
+            } as Void
+        }
+        defer { release.continuation.finish() }
+        for await _ in started.stream {}
+        let cancelled = Task {
+            try await reads.perform {
+                Issue.record("A cancelled request reached the remote cache")
+            }
+        }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        release.continuation.finish()
+        await #expect(throws: CancellationError.self) { try await first.value }
+        #expect(try await reads.perform { 42 } == 42)
+    }
+
     /// A task action carrying per-execution mutable state must vend a distinct
     /// instance per build engine, so concurrent engines sharing a memoized
     /// action don't race on that state.

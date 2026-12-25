@@ -244,6 +244,11 @@ public enum UserDefaults: Sendable {
     }
 
     /// The on-disk path to use for the compilation cache.
+    /// Applies to outstanding remote reads within a build. Zero leaves scheduling to the build engine.
+    public static var compilationCachingMaxConcurrentReads: Int {
+        return int(forKey: "CompilationCachingMaxConcurrentReads")
+    }
+
     public static var compilationCachingCASPath: String? {
         return string(forKey: "CompilationCachingCASPath")
     }
