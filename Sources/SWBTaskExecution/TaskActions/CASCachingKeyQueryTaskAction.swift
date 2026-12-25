@@ -31,7 +31,11 @@ public final class CASCachingKeyQueryTaskAction: TaskAction, BuildValueValidatin
     }
 
     override public var shouldExecuteDetached: Bool {
-        return key.casOptions.shouldDetachKeyQueries
+        return key.casOptions.enableDetachedKeyQueries
+    }
+
+    package override func shouldExecuteDetached(in context: DynamicTaskOperationContext) -> Bool {
+        shouldExecuteDetached || context.compilationCacheReads.isLimited
     }
 
     public func isResultValid(_ task: any ExecutableTask, _ operationContext: DynamicTaskOperationContext, buildValue: BuildValue) -> Bool {
@@ -57,7 +61,7 @@ public final class CASCachingKeyQueryTaskAction: TaskAction, BuildValueValidatin
             let dataID: ToolchainDataID?
             do {
                 dataID = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
-                    if shouldExecuteDetached {
+                    if shouldExecuteDetached(in: dynamicExecutionDelegate.operationContext) {
                         return try await cas.lookupCachedObjectGlobally(for: keyID)
                     }
                     // Keep the cheaper synchronous lookup for queries that already own an execution lane.

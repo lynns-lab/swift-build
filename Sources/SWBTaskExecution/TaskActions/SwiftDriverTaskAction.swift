@@ -102,7 +102,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
                 guard let planSignatureID else {
                     throw StubError.error("expected to have computed the signature already")
                 }
-                let cas = try dynamicExecutionDelegate.operationContext.getOrCreateCAS(options: casOpts.creationOpts)
+                let cas = try dynamicExecutionDelegate.operationContext.planReplayCAS(options: casOpts.creationOpts)
                 if try await Self.replayCachedPlannedBuild(
                     planSignatureID,
                     driverPayload: driverPayload,
@@ -112,7 +112,6 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
                     commandLine: Array(commandLine),
                     environment: environment,
                     cas: cas,
-                    requireLocalPlan: casOpts.hasRemoteCache && dynamicExecutionDelegate.operationContext.compilationCacheReads.isLimited,
                     outputDelegate: outputDelegate,
                     enableDiagnosticRemarks: casOpts.enableDiagnosticRemarks
                 ) {
@@ -263,7 +262,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
             return nil
         }
 
-        let cas = try dynamicExecutionDelegate.operationContext.getOrCreateCAS(options: casOptions.creationOpts)
+        let cas = try dynamicExecutionDelegate.operationContext.planReplayCAS(options: casOptions.creationOpts)
         let globalSignature = try driverPayload.computeGlobalSignature(fs: executionDelegate.fs, workingDirectory: workingDirectory)
         let signatureID = try cas.store(object: ToolchainCASObject(data: globalSignature, refs: []))
 
@@ -302,7 +301,6 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
         commandLine: [String],
         environment: [String: String],
         cas: ToolchainCAS,
-        requireLocalPlan: Bool,
         outputDelegate: any TaskOutputDelegate,
         enableDiagnosticRemarks: Bool,
     ) async throws -> Bool {
@@ -310,9 +308,6 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
             guard let planID = try await cas.lookupCachedObject(for: planSignatureID) else {
                 return false
             }
-            // The preceding materializer owns the remote read. Retrying a missing plan
-            // from the driver would bypass the limit and block a compilation lane.
-            if requireLocalPlan, try !cas.isMaterialized(id: planID) { return false }
             guard let object = try await cas.load(id: planID) else {
                 if enableDiagnosticRemarks {
                     outputDelegate.note("missing CAS object \(cas.printID(planID))")

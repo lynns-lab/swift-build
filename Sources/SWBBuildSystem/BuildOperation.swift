@@ -1356,7 +1356,7 @@ private class InProcessCommand: SWBLLBuild.ExternalCommand, SWBLLBuild.ExternalD
     }
 
     var shouldExecuteDetached: Bool {
-        return action.shouldExecuteDetached
+        return action.shouldExecuteDetached(in: adaptor.dynamicOperationContext)
     }
 
     func executeDetached(

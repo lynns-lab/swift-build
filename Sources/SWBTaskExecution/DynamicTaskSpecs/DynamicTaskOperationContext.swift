@@ -118,6 +118,14 @@ public final class DynamicTaskOperationContext {
         self.definingTargetsByModuleName = definingTargetsByModuleName
     }
 
+    // The materializer owns remote reads. Replaying the plan on a compilation
+    // lane must never start another download, even if the object was evicted.
+    func planReplayCAS(options: CASOptions.CreationOptions) throws -> ToolchainCAS {
+        var options = options
+        if compilationCacheReads.isLimited { options.remoteServicePath = nil }
+        return try getOrCreateCAS(options: options)
+    }
+
     package func getOrCreateCAS(options: CASOptions.CreationOptions) throws -> ToolchainCAS {
         var opts = options
         if opts.pluginPath == nil {

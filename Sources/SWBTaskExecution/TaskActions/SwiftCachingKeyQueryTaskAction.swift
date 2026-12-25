@@ -28,7 +28,11 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
     }
 
     override public var shouldExecuteDetached: Bool {
-        return key.casOptions.shouldDetachKeyQueries
+        return key.casOptions.enableDetachedKeyQueries
+    }
+
+    package override func shouldExecuteDetached(in context: DynamicTaskOperationContext) -> Bool {
+        shouldExecuteDetached || context.compilationCacheReads.isLimited
     }
 
     public func isResultValid(_ task: any ExecutableTask, _ operationContext: DynamicTaskOperationContext, buildValue: BuildValue) -> Bool {
