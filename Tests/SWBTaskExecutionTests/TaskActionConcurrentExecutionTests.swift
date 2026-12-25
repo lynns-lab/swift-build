@@ -44,6 +44,33 @@ fileprivate struct TaskActionConcurrentExecutionTests {
         #expect(try await reads.perform { 42 } == 42)
     }
 
+    @Test
+    func cancellingABuildStopsPendingCacheReads() async throws {
+        let reads = UserDefaults.withEnvironment(["CompilationCachingMaxConcurrentReads": "1"]) {
+            CompilationCacheReads()
+        }
+        let started = AsyncStream<Void>.makeStream()
+        let finish = AsyncStream<Void>.makeStream()
+        async let active = reads.perform {
+            started.continuation.finish()
+            for await _ in finish.stream {}
+            return 1
+        }
+        for await _ in started.stream {}
+        async let waiting = reads.perform {
+            Issue.record("The cancelled build started another request")
+            return 2
+        }
+        reads.cancel()
+        finish.continuation.finish()
+        let result = try await active
+        #expect(result == 1)
+        do {
+            _ = try await waiting
+            Issue.record("The pending cache read should have been cancelled")
+        } catch is CancellationError {}
+    }
+
     /// A task action carrying per-execution mutable state must vend a distinct
     /// instance per build engine, so concurrent engines sharing a memoized
     /// action don't race on that state.

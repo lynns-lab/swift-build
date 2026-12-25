@@ -67,7 +67,7 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
                         return .succeeded
                     }
                 }
-            } catch is CancellationError where _Concurrency.Task.isCancelled {
+            } catch is CancellationError where _Concurrency.Task.isCancelled || dynamicExecutionDelegate.operationContext.compilationCacheReads.isCancelled {
                 return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }

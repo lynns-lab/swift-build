@@ -18,8 +18,15 @@ import Synchronization
 
 /// One queue per build lets key queries overlap compilation without overwhelming
 /// the service when a hit fans out into many concurrent output downloads.
-package struct CompilationCacheReads: Sendable {
+package final class CompilationCacheReads: Sendable {
     private let queue: AsyncOperationQueue?
+    private let cancelled = SWBMutex(false)
+
+    package var isCancelled: Bool { cancelled.withLock { $0 } }
+
+    package func cancel() {
+        cancelled.withLock { $0 = true }
+    }
 
     package init() {
         let limit = SWBUtil.UserDefaults.compilationCachingMaxConcurrentReads
@@ -28,15 +35,17 @@ package struct CompilationCacheReads: Sendable {
 
     package func perform<T>(_ operation: () async throws -> sending T) async throws -> T {
         guard let queue else { return try await operation() }
+        guard !isCancelled else { throw CancellationError() }
         return try await queue.withOperation {
             try _Concurrency.Task.checkCancellation()
+            guard !isCancelled else { throw CancellationError() }
             return try await operation()
         }
     }
 }
 
 public final class DynamicTaskOperationContext {
-    package let compilationCacheReads = CompilationCacheReads()
+    package private(set) var compilationCacheReads = CompilationCacheReads()
     private let core: Core
     package private(set) var clangModuleDependencyGraph: ClangModuleDependencyGraph
     package private(set) var swiftModuleDependencyGraph: SwiftModuleDependencyGraph
@@ -134,6 +143,7 @@ public final class DynamicTaskOperationContext {
             self.buildCommand = buildCommand
             self.clangModuleDependencyGraph = ClangModuleDependencyGraph(core: core, definingTargetsByModuleName: clangModuleDependencyGraph.definingTargetsByModuleName)
             self.swiftModuleDependencyGraph = SwiftModuleDependencyGraph()
+            self.compilationCacheReads = CompilationCacheReads()
             self.compilationCachingUploader = CompilationCachingUploader()
             self.compilationCachingDataPruner = CompilationCachingDataPruner()
             self.casPluginInstances.withLock { $0.removeAll() }
