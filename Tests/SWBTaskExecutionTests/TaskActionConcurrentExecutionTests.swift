@@ -23,16 +23,16 @@ fileprivate struct TaskActionConcurrentExecutionTests {
         }
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
-        let first = Task {
+        let first = _Concurrency.Task<Void, any Error> {
             try await reads.perform {
                 started.continuation.finish()
                 for await _ in release.stream {}
                 throw CancellationError()
-            } as Void
+            }
         }
         defer { release.continuation.finish() }
         for await _ in started.stream {}
-        let cancelled = Task {
+        let cancelled = _Concurrency.Task {
             try await reads.perform {
                 Issue.record("A cancelled request reached the remote cache")
             }
