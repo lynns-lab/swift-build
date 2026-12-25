@@ -63,7 +63,7 @@ public final class ClangCachingOutputMaterializerTaskAction: TaskAction, BuildVa
                 obj = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
                     try await casDBs.loadObject(casID: key.casID)
                 }
-            } catch is CancellationError where Task.isCancelled {
+            } catch is CancellationError where _Concurrency.Task.isCancelled {
                 return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }

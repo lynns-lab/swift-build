@@ -29,7 +29,7 @@ package struct CompilationCacheReads: Sendable {
     package func perform<T>(_ operation: () async throws -> sending T) async throws -> T {
         guard let queue else { return try await operation() }
         return try await queue.withOperation {
-            try Task.checkCancellation()
+            try _Concurrency.Task.checkCancellation()
             return try await operation()
         }
     }

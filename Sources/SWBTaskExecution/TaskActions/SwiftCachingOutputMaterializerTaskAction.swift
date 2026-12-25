@@ -62,7 +62,7 @@ public final class SwiftCachingOutputMaterializerTaskAction: TaskAction, BuildVa
                 if !loaded && key.casOptions.enableDiagnosticRemarks {
                     outputDelegate.note("cached output \(key.casID) not found")
                 }
-            } catch is CancellationError where Task.isCancelled {
+            } catch is CancellationError where _Concurrency.Task.isCancelled {
                 return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }

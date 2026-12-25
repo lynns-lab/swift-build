@@ -69,7 +69,7 @@ public final class ClangCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
                     // just introduces artificial latency, making the execution duration 2.5x slower.
                     cachedComp = try casDBs.getCachedCompilation(cacheKey: key.cacheKey, globally: true)
                 }
-            } catch is CancellationError where Task.isCancelled {
+            } catch is CancellationError where _Concurrency.Task.isCancelled {
                 return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }

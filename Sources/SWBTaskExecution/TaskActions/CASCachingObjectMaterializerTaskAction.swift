@@ -59,7 +59,7 @@ public final class CASCachingObjectMaterializerTaskAction: TaskAction, BuildValu
                 obj = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
                     try await cas.load(id: dataID)
                 }
-            } catch is CancellationError where Task.isCancelled {
+            } catch is CancellationError where _Concurrency.Task.isCancelled {
                 return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }

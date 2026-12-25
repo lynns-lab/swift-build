@@ -65,7 +65,7 @@ public final class CASCachingKeyQueryTaskAction: TaskAction, BuildValueValidatin
                     // just introduces artificial latency, making the execution duration 2.5x slower.
                     dataID = try cas.lookupCachedObject(for: keyID, globally: true)
                 }
-            } catch is CancellationError where Task.isCancelled {
+            } catch is CancellationError where _Concurrency.Task.isCancelled {
                 return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
