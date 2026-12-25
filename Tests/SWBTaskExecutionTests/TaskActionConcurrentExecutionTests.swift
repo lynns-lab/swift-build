@@ -21,17 +21,17 @@ fileprivate struct TaskActionConcurrentExecutionTests {
         let reads = UserDefaults.withEnvironment(["CompilationCachingMaxConcurrentReads": "1"]) {
             CompilationCacheReads()
         }
-        let started = AsyncStream<Void>.makeStream()
-        let release = AsyncStream<Void>.makeStream()
+        let started = WaitCondition()
+        let release = WaitCondition()
         let first = _Concurrency.Task<Void, any Error> {
             try await reads.perform {
-                started.continuation.finish()
-                for await _ in release.stream {}
+                started.signal()
+                await release.wait()
                 throw CancellationError()
             }
         }
-        defer { release.continuation.finish() }
-        for await _ in started.stream {}
+        defer { release.signal() }
+        await started.wait()
         let cancelled = _Concurrency.Task {
             try await reads.perform {
                 Issue.record("A cancelled request reached the remote cache")
@@ -39,36 +39,30 @@ fileprivate struct TaskActionConcurrentExecutionTests {
         }
         cancelled.cancel()
         await #expect(throws: CancellationError.self) { try await cancelled.value }
-        release.continuation.finish()
+        release.signal()
         await #expect(throws: CancellationError.self) { try await first.value }
         #expect(try await reads.perform { 42 } == 42)
     }
 
     @Test
+    @available(macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, *)
     func cancellingABuildStopsPendingCacheReads() async throws {
         let reads = UserDefaults.withEnvironment(["CompilationCachingMaxConcurrentReads": "1"]) {
             CompilationCacheReads()
         }
-        let started = AsyncStream<Void>.makeStream()
-        let finish = AsyncStream<Void>.makeStream()
-        async let active = reads.perform {
-            started.continuation.finish()
-            for await _ in finish.stream {}
-            return 1
+        let release = WaitCondition()
+        let first = _Concurrency.Task.immediate {
+            try await reads.perform { await release.wait() }
         }
-        for await _ in started.stream {}
-        async let waiting = reads.perform {
-            Issue.record("The cancelled build started another request")
-            return 2
+        defer { release.signal() }
+        // Start the second request up to its suspension point before cancelling the build.
+        let waiting = _Concurrency.Task.immediate {
+            try await reads.perform { Issue.record("The cancelled build started another request") }
         }
         reads.cancel()
-        finish.continuation.finish()
-        let result = try await active
-        #expect(result == 1)
-        do {
-            _ = try await waiting
-            Issue.record("The pending cache read should have been cancelled")
-        } catch is CancellationError {}
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        release.signal()
+        try await first.value
     }
 
     /// A task action carrying per-execution mutable state must vend a distinct

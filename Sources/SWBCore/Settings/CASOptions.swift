@@ -148,6 +148,11 @@ public struct CASOptions: Hashable, Serializable, Encodable, Sendable {
     public var enableDetachedKeyQueries: Bool
     public var limitingStrategy: SizeLimitingStrategy
 
+    // A waiting query must not hold an execution lane that could be compiling a miss.
+    package var shouldDetachKeyQueries: Bool {
+        enableDetachedKeyQueries || SWBUtil.UserDefaults.compilationCachingMaxConcurrentReads > 0
+    }
+
     public var hasRemoteCache: Bool {
         return creationOpts.remoteServicePath != nil
     }

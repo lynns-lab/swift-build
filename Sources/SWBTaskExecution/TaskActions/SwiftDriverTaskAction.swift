@@ -112,6 +112,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
                     commandLine: Array(commandLine),
                     environment: environment,
                     cas: cas,
+                    requireLocalPlan: casOpts.hasRemoteCache && dynamicExecutionDelegate.operationContext.compilationCacheReads.isLimited,
                     outputDelegate: outputDelegate,
                     enableDiagnosticRemarks: casOpts.enableDiagnosticRemarks
                 ) {
@@ -301,6 +302,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
         commandLine: [String],
         environment: [String: String],
         cas: ToolchainCAS,
+        requireLocalPlan: Bool,
         outputDelegate: any TaskOutputDelegate,
         enableDiagnosticRemarks: Bool,
     ) async throws -> Bool {
@@ -308,6 +310,9 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
             guard let planID = try await cas.lookupCachedObject(for: planSignatureID) else {
                 return false
             }
+            // The preceding materializer owns the remote read. Retrying a missing plan
+            // from the driver would bypass the limit and block a compilation lane.
+            if requireLocalPlan, try !cas.isMaterialized(id: planID) { return false }
             guard let object = try await cas.load(id: planID) else {
                 if enableDiagnosticRemarks {
                     outputDelegate.note("missing CAS object \(cas.printID(planID))")

@@ -30,7 +30,7 @@ public final class ClangCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
     }
 
     override public var shouldExecuteDetached: Bool {
-        return key.casOptions.enableDetachedKeyQueries
+        return key.casOptions.shouldDetachKeyQueries
     }
 
     public func isResultValid(_ task: any ExecutableTask, _ operationContext: DynamicTaskOperationContext, buildValue: BuildValue) -> Bool {
@@ -61,7 +61,7 @@ public final class ClangCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
             let cachedComp: ClangCASCachedCompilation?
             do {
                 cachedComp = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
-                    if key.casOptions.enableDetachedKeyQueries {
+                    if shouldExecuteDetached {
                         return try await casDBs.getCachedCompilation(cacheKey: key.cacheKey)
                     }
                     // Keep the cheaper synchronous lookup for queries that already own an execution lane.
