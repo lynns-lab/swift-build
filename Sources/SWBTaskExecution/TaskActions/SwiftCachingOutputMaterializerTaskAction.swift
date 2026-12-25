@@ -56,10 +56,14 @@ public final class SwiftCachingOutputMaterializerTaskAction: TaskAction, BuildVa
             }
 
             do {
-                let loaded = try await cas.download(with: key.casID)
+                let loaded = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
+                    try await cas.download(with: key.casID)
+                }
                 if !loaded && key.casOptions.enableDiagnosticRemarks {
                     outputDelegate.note("cached output \(key.casID) not found")
                 }
+            } catch is CancellationError where _Concurrency.Task.isCancelled || dynamicExecutionDelegate.operationContext.compilationCacheReads.isCancelled {
+                return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
                 outputDelegate.warning(error.localizedDescription)

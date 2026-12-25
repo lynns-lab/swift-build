@@ -295,6 +295,8 @@ package final class BuildOperation: BuildSystemOperation {
 
     /// The underlying LLBuild build system
     private var system: BuildSystem?
+    // llbuild can cancel the operation while a read is waiting for a free slot.
+    private var cacheReads: CompilationCacheReads?
 
     /// The progress reporter for subtasks.
     ///
@@ -610,6 +612,7 @@ package final class BuildOperation: BuildSystemOperation {
         do {
             let isCancelled: Bool = await queue.sync {
                 self.system = system
+                self.cacheReads = adaptor.dynamicOperationContext.compilationCacheReads
                 self.subtaskProgressReporter = adaptor
                 return self.wasCancellationRequested
             }
@@ -821,6 +824,7 @@ package final class BuildOperation: BuildSystemOperation {
         }
 
         let (isCancelled, isAborted): (Bool, Bool) = await queue.sync {
+            self.cacheReads = nil
             self.system = nil
             return (self.wasCancellationRequested, self.wasAbortRequested)
         }
@@ -928,6 +932,7 @@ package final class BuildOperation: BuildSystemOperation {
         queue.blocking_sync() {
             wasCancellationRequested = true
 
+            cacheReads?.cancel()
             system?.cancel()
         }
     }
@@ -939,6 +944,7 @@ package final class BuildOperation: BuildSystemOperation {
         queue.blocking_sync {
             wasAbortRequested = true
 
+            cacheReads?.cancel()
             system?.cancel()
         }
     }
@@ -1350,7 +1356,7 @@ private class InProcessCommand: SWBLLBuild.ExternalCommand, SWBLLBuild.ExternalD
     }
 
     var shouldExecuteDetached: Bool {
-        return action.shouldExecuteDetached
+        return action.shouldExecuteDetached(in: adaptor.dynamicOperationContext)
     }
 
     func executeDetached(

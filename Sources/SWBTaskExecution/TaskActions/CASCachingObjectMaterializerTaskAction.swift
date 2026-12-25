@@ -56,7 +56,11 @@ public final class CASCachingObjectMaterializerTaskAction: TaskAction, BuildValu
 
             let obj: ToolchainCASObject?
             do {
-                obj = try await cas.load(id: dataID)
+                obj = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
+                    try await cas.load(id: dataID)
+                }
+            } catch is CancellationError where _Concurrency.Task.isCancelled || dynamicExecutionDelegate.operationContext.compilationCacheReads.isCancelled {
+                return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
                 outputDelegate.warning(error.localizedDescription)

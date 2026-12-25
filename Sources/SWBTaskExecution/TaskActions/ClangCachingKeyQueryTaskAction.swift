@@ -33,6 +33,10 @@ public final class ClangCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
         return key.casOptions.enableDetachedKeyQueries
     }
 
+    package override func shouldExecuteDetached(in context: DynamicTaskOperationContext) -> Bool {
+        shouldExecuteDetached || context.compilationCacheReads.isLimited
+    }
+
     public func isResultValid(_ task: any ExecutableTask, _ operationContext: DynamicTaskOperationContext, buildValue: BuildValue) -> Bool {
         fatalError("Unexpectedly called the old version of isResultValid")
     }
@@ -60,13 +64,15 @@ public final class ClangCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
 
             let cachedComp: ClangCASCachedCompilation?
             do {
-                if key.casOptions.enableDetachedKeyQueries {
-                    cachedComp = try await casDBs.getCachedCompilation(cacheKey: key.cacheKey)
-                } else {
-                    // Sync call; key queries are expected to be local and fast (~2ms) and an await call here
-                    // just introduces artificial latency, making the execution duration 2.5x slower.
-                    cachedComp = try casDBs.getCachedCompilation(cacheKey: key.cacheKey, globally: true)
+                cachedComp = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
+                    if shouldExecuteDetached(in: dynamicExecutionDelegate.operationContext) {
+                        return try await casDBs.getCachedCompilation(cacheKey: key.cacheKey)
+                    }
+                    // Keep the cheaper synchronous lookup for queries that already own an execution lane.
+                    return try casDBs.getCachedCompilation(cacheKey: key.cacheKey, globally: true)
                 }
+            } catch is CancellationError where _Concurrency.Task.isCancelled || dynamicExecutionDelegate.operationContext.compilationCacheReads.isCancelled {
+                return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
                 outputDelegate.warning(error.localizedDescription)

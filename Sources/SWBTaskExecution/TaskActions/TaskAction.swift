@@ -117,6 +117,10 @@ open class TaskAction: PlannedTaskAction, PolymorphicSerializable
         return false
     }
 
+    package func shouldExecuteDetached(in context: DynamicTaskOperationContext) -> Bool {
+        shouldExecuteDetached
+    }
+
     open func cancelDetached() {}
 
     /// Returns a fresh instance to use for a single build engine's execution, or `nil`

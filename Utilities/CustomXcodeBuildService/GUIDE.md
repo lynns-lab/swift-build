@@ -81,6 +81,20 @@ launchd environment, which overrode your `org.swift.swift-build` defaults.
 `use custom`, `use bundled`, and `uninstall` remove that value and ask you to
 restart apps, because apps that are already running keep it.
 
+## Limit concurrent compilation cache reads
+
+For CI builds with a shared compilation cache, set
+`CompilationCachingMaxConcurrentReads` in the environment that starts the build
+service. A positive integer moves cache key lookups off the compilation lanes
+and limits how many key lookups and output downloads can run at once per build.
+The ceiling covers Swift, Clang and Swift driver plan requests together. It
+does not change the number of compiler jobs or limit uploads.
+
+For example, run `CompilationCachingMaxConcurrentReads=8 xcodebuild …` with
+a fresh service process. Start with a small limit and compare build time and
+cache misses on the same runner. Concurrent builds each have their own limit.
+Omit the variable or use `0` to keep the existing scheduling settings.
+
 ## Reload services
 
 Running services keep the code that they loaded at startup. The following

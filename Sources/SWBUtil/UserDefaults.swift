@@ -243,6 +243,12 @@ public enum UserDefaults: Sendable {
         return string(forKey: "SchedulerAlgorithm")
     }
 
+    /// A positive limit detaches compiler cache queries and caps their combined
+    /// key and output reads per build. Zero preserves the build settings.
+    public static var compilationCachingMaxConcurrentReads: Int {
+        return int(forKey: "CompilationCachingMaxConcurrentReads")
+    }
+
     /// The on-disk path to use for the compilation cache.
     public static var compilationCachingCASPath: String? {
         return string(forKey: "CompilationCachingCASPath")

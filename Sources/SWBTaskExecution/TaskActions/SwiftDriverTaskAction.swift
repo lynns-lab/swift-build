@@ -102,7 +102,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
                 guard let planSignatureID else {
                     throw StubError.error("expected to have computed the signature already")
                 }
-                let cas = try dynamicExecutionDelegate.operationContext.getOrCreateCAS(options: casOpts.creationOpts)
+                let cas = try dynamicExecutionDelegate.operationContext.planReplayCAS(options: casOpts.creationOpts)
                 if try await Self.replayCachedPlannedBuild(
                     planSignatureID,
                     driverPayload: driverPayload,
@@ -262,7 +262,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
             return nil
         }
 
-        let cas = try dynamicExecutionDelegate.operationContext.getOrCreateCAS(options: casOptions.creationOpts)
+        let cas = try dynamicExecutionDelegate.operationContext.planReplayCAS(options: casOptions.creationOpts)
         let globalSignature = try driverPayload.computeGlobalSignature(fs: executionDelegate.fs, workingDirectory: workingDirectory)
         let signatureID = try cas.store(object: ToolchainCASObject(data: globalSignature, refs: []))
 

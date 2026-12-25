@@ -31,6 +31,10 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
         return key.casOptions.enableDetachedKeyQueries
     }
 
+    package override func shouldExecuteDetached(in context: DynamicTaskOperationContext) -> Bool {
+        shouldExecuteDetached || context.compilationCacheReads.isLimited
+    }
+
     public func isResultValid(_ task: any ExecutableTask, _ operationContext: DynamicTaskOperationContext, buildValue: BuildValue) -> Bool {
         fatalError("Unexpectedly called the old version of isResultValid")
     }
@@ -56,7 +60,9 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
             do {
                 // Request global query to get maximum search space that the database supports
                 for cacheKey in key.cacheKeys {
-                    let cacheHit = try await cas.queryCacheKey(cacheKey, globally: true) != nil
+                    let cacheHit = try await dynamicExecutionDelegate.operationContext.compilationCacheReads.perform {
+                        try await cas.queryCacheKey(cacheKey, globally: true) != nil
+                    }
                     if key.casOptions.enableDiagnosticRemarks {
                         outputDelegate.note("cache key query \(cacheHit ? "hit" : "miss")")
                     }
@@ -65,6 +71,8 @@ public final class SwiftCachingKeyQueryTaskAction: TaskAction, BuildValueValidat
                         return .succeeded
                     }
                 }
+            } catch is CancellationError where _Concurrency.Task.isCancelled || dynamicExecutionDelegate.operationContext.compilationCacheReads.isCancelled {
+                return .cancelled
             } catch {
                 guard !key.casOptions.enableStrictCASErrors else { throw error }
                 outputDelegate.warning(error.localizedDescription)
