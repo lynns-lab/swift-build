@@ -111,6 +111,8 @@ jobs:
       - name: Install and verify with mise
         if: ${{ !cancelled() && steps.mise.outcome == 'success' }}
         env:
+          # The public VM can reach GitHub directly, but retries the mise metadata proxy.
+          MISE_USE_VERSIONS_HOST: "false"
           MISE_GITHUB_TOKEN: ${{ github.token }}
         run: python3 Utilities/CustomXcodeBuildService/Distribution/test-mise.py "$RUNNER_TEMP/custom-service-release"
 
