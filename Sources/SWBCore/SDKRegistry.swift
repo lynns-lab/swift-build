@@ -12,6 +12,7 @@
 
 public import SWBUtil
 public import SWBProtocol
+import SWBLibc
 import class Foundation.ProcessInfo
 public import SWBMacro
 
@@ -115,6 +116,26 @@ public final class SDK: Sendable {
     /// It reads the file system. Like `FilesSignature`, it covers the files' paths, inodes, sizes and modification times, not their contents, so a copy of an SDK has a different signature.
     public var inputsSignature: String {
         FilesSignature(inputSignaturePaths).hexString
+    }
+
+    private let sharedSwiftPlanSignatures = Registry<String, String>()
+
+    /// Use the local file signature to avoid rereading the SDK for every target.
+    /// Only metadata contents can identify the same SDK installed on different machines.
+    package func sharedSwiftPlanSignature(for inputsSignature: String) throws -> String {
+        try sharedSwiftPlanSignatures.getOrInsert(inputsSignature) {
+            let hash = SHA256Context()
+            for path in inputSignaturePaths {
+                do {
+                    let contents = try localFS.read(path)
+                    hash.add(number: Int64(contents.count))
+                    hash.add(bytes: contents.bytes)
+                } catch let error as POSIXError where error.code == ENOENT {
+                    hash.add(number: Int64(-1))
+                }
+            }
+            return hash.signature.asString
+        }
     }
 
     /// The SDK version, if available.

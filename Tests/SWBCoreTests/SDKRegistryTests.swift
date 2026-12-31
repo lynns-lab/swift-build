@@ -180,9 +180,14 @@ import SWBProtocol
             try localFS.write(json, contents: #"{"Version":"10.15"}"#)
             let registrySignature = FilesSignature(inputs)
             let sdkSignature = apple.inputsSignature
+            let sharedSignature = try apple.sharedSwiftPlanSignature(for: sdkSignature)
+            try localFS.setFileTimestamp(json, timestamp: 1_700_000_000)
+            #expect(sdkSignature != apple.inputsSignature)
+            #expect(try apple.sharedSwiftPlanSignature(for: apple.inputsSignature) == sharedSignature)
             try localFS.write(json, contents: #"{"Version":"10.15","DefaultDeploymentTarget":"10.13"}"#)
             #expect(registrySignature != FilesSignature(inputs))
             #expect(sdkSignature != apple.inputsSignature)
+            #expect(try apple.sharedSwiftPlanSignature(for: apple.inputsSignature) != sharedSignature)
 
             let version = other.path.join("System/Library/CoreServices/SystemVersion.plist")
             try localFS.createDirectory(version.dirname, recursive: true)

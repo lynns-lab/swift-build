@@ -57,6 +57,21 @@ fileprivate struct SwiftTaskConstructionTests: CoreBasedTests {
                 #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
             }
         }
+
+        let remote = BuildParameters(configuration: "Debug", overrides: [
+            "SWIFT_ENABLE_COMPILE_CACHE": "YES",
+            "SWIFT_ENABLE_PRESCAN_CACHING": "YES",
+            "COMPILATION_CACHE_ENABLE_PLUGIN": "YES",
+            "COMPILATION_CACHE_REMOTE_SERVICE_PATH": "/tmp/cc",
+        ])
+        try await tester.checkBuild(remote, runDestination: .macOS) { results in
+            try results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                let payload = try #require((task.execTask.payload as? SwiftTaskPayload)?.driverPayload)
+                #expect(payload.casOptions?.hasRemoteCache == true)
+                #expect(try payload.sdkInputsSignature == sdk.sharedSwiftPlanSignature(for: expected))
+                #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
+            }
+        }
     }
 
     @Test(.requireSDKs(.macOS))
