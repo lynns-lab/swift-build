@@ -514,6 +514,9 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 TestStandardTarget("Candidate", type: .staticLibrary, buildConfigurations: [
                     TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
                 ], productReferenceName: "lib$(PRODUCT_NAME).a"),
+                TestStandardTarget("AlsoUsesSDK", type: .staticLibrary, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
+                ], dependencies: ["Candidate"]),
             ])
             let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
             let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS, commandLineOverrides: ["SDKROOT": "macosx"])
@@ -533,7 +536,8 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 "IsBaseSDK": "NO",
                 "DefaultProperties": .plDict(["MACOSX_DEPLOYMENT_TARGET": "13.0"]),
             ]))
-            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[1])) { results in
+            #expect(tester.workspaceContext.sdkRegistry.lookup(sdk)?.canonicalName == "example1.0")
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[2])) { results in
                 results.checkWarning(.contains("setting 'MACOSX_DEPLOYMENT_TARGET' is not allowed in sparse SDK"))
                 results.checkNoDiagnostics()
             }
@@ -564,7 +568,12 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 let context = WorkspaceContext(core: core, workspace: tester.workspace, processExecutionCache: .sharedForTesting)
                 context.updateUserInfo(tester.userInfo)
                 context.updateSystemInfo(tester.systemInfo)
-                #expect(context.sdkRegistry.lookup(path)?.path == path)
+                let broken = tmp.join("Broken-\(path.basename)")
+                try localFS.createDirectory(broken)
+                try localFS.write(broken.join("SDKSettings.plist"), contents: "<broken>")
+                let previous = context.sdkRegistry
+                #expect(previous.lookup(broken) == nil)
+                #expect(previous.lookup(path)?.path == path)
                 let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS)
                 let settings = BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0])
                 #expect(settings.sparseSDKs.map(\.path) == [path])
@@ -576,10 +585,15 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 try await writeSDK(name: unrelated.basename, parentDir: tmp, settings: ["CanonicalName": "unrelated1.0"])
                 #expect(context.sdkRegistry.lookup(unrelated) != nil)
                 try localFS.write(unrelated.join("SDKSettings.json"), contents: "{}")
+                try await localFS.writePlist(broken.join("SDKSettings.plist"), ["CanonicalName": "example1.0", "IsBaseSDK": "NO"])
                 func selectedPaths() -> [Path] {
                     BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0]).sparseSDKs.map(\.path)
                 }
                 #expect(selectedPaths() == [path])
+                let late = tmp.join("Late-\(path.basename)")
+                try await writeSDK(name: late.basename, parentDir: tmp, settings: ["CanonicalName": "late1.0"])
+                #expect(previous.lookup(late) != nil)
+                #expect(context.sdkRegistry.lookup("late1.0")?.path == late)
                 let moved = tmp.join("Removed")
                 try localFS.move(path, to: moved)
                 #expect(selectedPaths() == [path == first ? second : first])

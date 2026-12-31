@@ -42,7 +42,9 @@ public final class BuildRequestContext: Sendable {
         sdkRegistry.inputSignatures(for: sdkInputPaths.withLock { $0 })
     }
 
-    package var overridingSDKDiagnostics: [Diagnostic] { settingsCache.overridingSDKDiagnostics }
+    package func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
+        settingsCache.sdkDiagnostics(for: settings)
+    }
 
     private let filesSignatureCache = Registry<[Path], Lazy<FilesSignature>>()
 

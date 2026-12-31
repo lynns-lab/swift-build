@@ -188,7 +188,6 @@ fileprivate extension SWBUtil.UserDefaults {
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     private let registries: [SDKRegistry]
     private let externalRegistry: SDKRegistry
-    fileprivate var externalSDKPaths: [Path] { externalRegistry.externalSDKPaths }
     private let pathInputs = Registry<Path, String>()
     private let overridingSDKInputs: Set<String>
 
@@ -213,8 +212,10 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         return Set(contents.filter { $0.hasSuffix(".sdk") }.map { signature(at: directory.join($0)) })
     }
 
-    fileprivate func isCurrent(overridingSDKsDir: Path?) -> Bool {
-        overridingSDKInputs == Self.overridingSDKInputs(in: overridingSDKsDir) && pathInputs.keys.allSatisfy {
+    fileprivate func isCurrent(overridingSDKsDir: Path?, externalSDKPaths: [Path]) -> Bool {
+        guard overridingSDKInputs == Self.overridingSDKInputs(in: overridingSDKsDir),
+              externalSDKPaths.allSatisfy({ pathInputs[$0] != nil }) else { return false }
+        return pathInputs.keys.allSatisfy {
             Self.signature(at: $0) == pathInputs[$0]
         }
     }
@@ -231,7 +232,7 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         return inputs.isEmpty ? nil : inputs.sorted()
     }
 
-    @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?) {
+    @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
         self.overridingSDKInputs = Self.overridingSDKInputs(in: overridingSDKsDir)
         var result: [SDKRegistry] = []
 
@@ -246,7 +247,7 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         result.append(coreSDKRegistry)
 
         // 3. Discovered external SDKs.  This is the only registry which is allowed to add new SDKs (by path) after it's created.
-        externalRegistry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
+        externalRegistry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem, didRegisterExternalSDK: didRegisterExternalSDK)
         result.append(externalRegistry)
 
         registries = result
@@ -346,7 +347,13 @@ public final class WorkspaceContext: Sendable {
 
     /// Helper object for cached workspace specific settings.
     private let _workspaceSettings: UnsafeDelayedInitializationSendableWrapper<WorkspaceSettings>
-    private let _workspaceSettingsCache = SWBMutex<(settings: WorkspaceSettingsCache?, externalSDKPaths: OrderedSet<Path>)>((nil, []))
+    private let _workspaceSettingsCache = SWBMutex<WorkspaceSettingsCache?>(nil)
+    private let externalSDKPaths = SWBMutex<OrderedSet<Path>>([])
+
+    func didRegisterExternalSDK(_ path: Path) {
+        _ = externalSDKPaths.withLock { $0.append(path) }
+    }
+
     internal var workspaceSettings: WorkspaceSettings {
         _workspaceSettings.value
     }
@@ -356,20 +363,19 @@ public final class WorkspaceContext: Sendable {
 
     /// Settings and bound properties retain SDK objects. Replace them together between requests.
     func settingsCache(validatingSDKs: Bool) -> WorkspaceSettingsCache {
-        _workspaceSettingsCache.withLock { state in
-            if let cache = state.settings {
-                if !validatingSDKs || cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir) {
-                    return cache
-                }
-                state.externalSDKPaths.append(contentsOf: cache.sdkRegistry.externalSDKPaths)
+        _workspaceSettingsCache.withLock { cache in
+            if let cache, !validatingSDKs { return cache }
+            // A concurrent request can discover an SDK even after its registry was replaced.
+            // Keep registration order across requests, including temporary removals.
+            let paths = externalSDKPaths.withLock { $0.elements }
+            if let cache, cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir, externalSDKPaths: paths) {
+                return cache
             }
             let newCache = WorkspaceSettingsCache(workspaceContext: self, overridingSDKsDir: overridingSDKsDir)
-            // A target may refer by name to a previously discovered SDK. Keep probing its
-            // original path even when the installation disappears temporarily.
-            for path in state.externalSDKPaths {
+            for path in paths {
                 _ = newCache.sdkRegistry.lookup(path)
             }
-            state.settings = newCache
+            cache = newCache
             return newCache
         }
     }
@@ -384,7 +390,7 @@ public final class WorkspaceContext: Sendable {
     public let discoveredCommandLineToolSpecInfoCache: DiscoveredCommandLineToolSpecInfoCache
 
     public var sdkRegistry: WorkspaceContextSDKRegistry {
-        workspaceSettingsCache.sdkRegistry
+        settingsCache(validatingSDKs: true).sdkRegistry
     }
 
     private var overridingSDKsDir: Path? {

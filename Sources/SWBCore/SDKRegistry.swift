@@ -590,9 +590,8 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
 
-    // Preserve first registration for name lookup when the workspace changes SDK snapshots.
-    private let externalRegistrations = SWBMutex<OrderedSet<Path>>([])
-    var externalSDKPaths: [Path] { externalRegistrations.withLock { $0.elements } }
+    private let failedExternalRegistrations = SWBMutex<Set<Path>>([])
+    private let didRegisterExternalSDK: @Sendable (Path) -> Void
 
     /// The map of SDKs by alias.
     private let sdksByAlias = Registry<String, [SDK]>()
@@ -618,7 +617,8 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         return try? self.lookup("macosx", activeRunDestination: nil)
     }
 
-    @_spi(Testing) public init(delegate: any SDKRegistryDelegate, searchPaths: [(Path, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem) {
+    @_spi(Testing) public init(delegate: any SDKRegistryDelegate, searchPaths: [(Path, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
+        self.didRegisterExternalSDK = didRegisterExternalSDK
         self.delegate = delegate
         self.type = type
         self.hostOperatingSystem = hostOperatingSystem
@@ -1187,12 +1187,17 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         guard path.fileSuffix == ".sdk" else { return nil }
 
         // The name, alias and path registries must agree when targets discover an SDK concurrently.
-        return externalRegistrations.withLock { paths in
+        return failedExternalRegistrations.withLock { failures in
             if let sdk = sdksByPath[pathResolved] { return sdk }
-            // A failed parse belongs to this SDK snapshot too. Do not repeatedly parse
-            // a broken SDK and emit the same diagnostic for every target.
-            guard paths.append(path).inserted else { return nil }
-            return registerSDK(path, pathResolved, nil, delegate.namespace)
+            // A failed parse is valid only for this snapshot. Only successful discoveries
+            // establish the order of name lookup across requests.
+            guard !failures.contains(path) else { return nil }
+            guard let sdk = registerSDK(path, pathResolved, nil, delegate.namespace) else {
+                failures.insert(path)
+                return nil
+            }
+            didRegisterExternalSDK(path)
+            return sdk
         }
     }
 

@@ -879,9 +879,6 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
         self.inputPathsAffectingSettings = builder.inputPathsAffectingSettings.elements
         self.sdkInputPaths = builder.sdkInputPaths
         self.selectedSDKPaths = sdkInputPaths.isEmpty ? nil : [sdk?.path].compactMap { $0 } + sparseSDKs.map(\.path)
-        if let selectedSDKPaths {
-            builder.diagnostics.append(contentsOf: buildRequestContext.settingsCache.externalSDKWarnings(for: selectedSDKPaths))
-        }
         self.inputPathsAffectingSettingsSignature = builder.inputPathsAffectingSettingsSignature
         self.signingSettings = builder.signingSettings
 
