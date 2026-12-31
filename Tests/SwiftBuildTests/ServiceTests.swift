@@ -483,28 +483,37 @@ fileprivate struct ServiceTests {
         // It is now the client's responsibility to renew the session.
         #expect(session.terminated)
 
-        let (replacementResult, _) = await service.createSession(name: "Replacement", cachePath: nil)
-        let replacement = try replacementResult.get()
-        #expect(replacement.uid == session.uid)
-        let workspace = TestWorkspace("Replacement", sourceRoot: Path.root.join("Replacement"), projects: [])
-        try await replacement.sendPIF(.init(workspace.toObjects().propertyListItem))
-        try await replacement.setUserPreferences(.defaultForTesting)
-        try await replacement.setSystemInfo(.defaultForTesting)
-        try await replacement.setUserInfo(.defaultForTesting)
-        await #expect(throws: SwiftBuildError.self) {
-            try await session.createBuildOperationForBuildDescriptionOnly(request: SWBBuildRequest(), delegate: EmptyBuildOperationDelegate(), retainBuildDescription: true)
-        }
-        let operation = try await replacement.createBuildOperationForBuildDescriptionOnly(request: SWBBuildRequest(), delegate: EmptyBuildOperationDelegate(), retainBuildDescription: true)
-        operation.cancel()
-        await operation.waitForCompletion()
-        #expect(operation.state == .cancelled)
-        try await replacement.close()
+        try await withAsyncDeferrable { deferrable in
+            await deferrable.addBlock { await service.close() }
+            await deferrable.addBlock {
+                // Closing will also fail because the session is no longer valid, but we need to attempt closing or we'll assert.
+                await #expect(performing: {
+                    try await session.close()
+                }, throws: { error in
+                    (error as? SwiftBuildError) == .requestError(description: "unknownSession(handle: \"S0\")")
+                })
+            }
 
-        // Closing will also fail because the session is no longer valid, but we need to attempt closing or we'll assert.
-        await #expect(performing: {
-            try await session.close()
-        }, throws: { error in
-            (error as? SwiftBuildError) == .requestError(description: "unknownSession(handle: \"S0\")")
-        })
+            let (replacementResult, _) = await service.createSession(name: "Replacement", cachePath: nil)
+            let replacement = try replacementResult.get()
+            await deferrable.addBlock {
+                await #expect(throws: Never.self) {
+                    try await replacement.close()
+                }
+            }
+            #expect(replacement.uid == session.uid)
+            let workspace = TestWorkspace("Replacement", sourceRoot: Path.root.join("Replacement"), projects: [])
+            try await replacement.sendPIF(.init(workspace.toObjects().propertyListItem))
+            try await replacement.setUserPreferences(.defaultForTesting)
+            try await replacement.setSystemInfo(.defaultForTesting)
+            try await replacement.setUserInfo(.defaultForTesting)
+            await #expect(throws: SwiftBuildError.self) {
+                try await session.createBuildOperationForBuildDescriptionOnly(request: SWBBuildRequest(), delegate: EmptyBuildOperationDelegate(), retainBuildDescription: true)
+            }
+            let operation = try await replacement.createBuildOperationForBuildDescriptionOnly(request: SWBBuildRequest(), delegate: EmptyBuildOperationDelegate(), retainBuildDescription: true)
+            operation.cancel()
+            await operation.waitForCompletion()
+            #expect(operation.state == .cancelled)
+        }
     }
 }
