@@ -37,8 +37,8 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
             try? executionDelegate.fs.remove(options.output)
             try executionDelegate.fs.createDirectory(options.output, recursive: true)
 
-            // Track the names already claimed by earlier inputs, so that disambiguated names can't collide either.
-            var usedDestinationNames: Set<String> = []
+            // Reserve generated names too. Later duplicates can resume at the first untried suffix.
+            var nextSuffixByName: [String: Int] = [:]
             var inputsWithDestinations: [(source: Path, destination: String)] = []
 
             // Process each input to determine its destination name
@@ -46,19 +46,17 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
                 // Always use lowercase basenames to avoid collisions on case-insensitive filesystems
                 let basename = Path(input.basename.lowercased())
                 var destinationName = basename.str
-                if usedDestinationNames.contains(destinationName) {
-                    // Duplicate detected, add a suffix before the extension. Keep incrementing until we land on a name
-                    // no other input has claimed, since an input may already be named like a disambiguated one.
+                if var count = nextSuffixByName[destinationName] {
                     let nameWithoutSuffix = basename.basenameWithoutSuffix
                     let suffix = basename.fileSuffix  // Includes the dot
-                    var count = 1
                     repeat {
                         destinationName = "\(nameWithoutSuffix)-\(count)\(suffix)"
                         count += 1
-                    } while usedDestinationNames.contains(destinationName)
+                    } while nextSuffixByName[destinationName] != nil
+                    nextSuffixByName[basename.str] = count
                 }
 
-                usedDestinationNames.insert(destinationName)
+                nextSuffixByName[destinationName] = 1
                 inputsWithDestinations.append((source: input, destination: destinationName))
             }
 
