@@ -14,6 +14,7 @@ import Testing
 
 import SWBUtil
 import SWBCore
+import struct SWBProtocol.ArenaInfo
 import SWBTestSupport
 import SwiftBuildTestSupport
 import SWBTaskConstruction
@@ -495,6 +496,126 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                     results.checkNoDiagnostics()
                 }
                 try localFS.move(current, to: root.join("Link\(version)"))
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS), arguments: [false, true])
+    func firstProjectCacheDirectoryInputs(useArena: Bool) async throws {
+        try await withTemporaryDirectory { tmp in
+            let sdk = tmp.join("Additional.sdk")
+            try await writeSDK(name: sdk.basename, parentDir: tmp, settings: ["CanonicalName": "example1.0", "IsBaseSDK": "NO"])
+            let first = TestProject("First", groupTree: TestGroup("Sources", children: [TestFile("First.xcconfig")]), buildConfigurations: [
+                TestBuildConfiguration("Debug", baseConfig: "First.xcconfig", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
+            ], targets: [])
+            let second = TestProject("Second", groupTree: TestGroup("Sources"), targets: [
+                TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGNING_ALLOWED": "NO"]),
+                ]),
+            ])
+            let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [first, second]), simulated: false)
+            let config = tester.workspace.projects[0].sourceRoot.join("First.xcconfig")
+            try localFS.createDirectory(config.dirname, recursive: true)
+            try localFS.write(config, contents: "OTHER_CFLAGS = -DONE")
+            let parameters = BuildParameters(configuration: "Debug", arena: useArena ? .buildArena(derivedDataRoot: tmp.join("DerivedData")) : nil)
+            let target = tester.workspace.projects[1].targets[0]
+            let overrides = tmp.join("Workspace.xcconfig")
+            let firstCache = tmp.join("first-cache")
+            try localFS.write(overrides, contents: ByteString(encodingAsUTF8: "BUILD_DESCRIPTION_CACHE_DIR = \(firstCache.str)"))
+            let requestParameters = BuildParameters(configuration: "Debug", commandLineConfigOverridesPath: overrides, arena: parameters.arena)
+            let request = BuildRequest(parameters: requestParameters, buildTargets: [.init(parameters: parameters, target: target)], continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
+            func checkDescription(_ expected: BuildDescriptionRetrievalSource, in cache: Path) async throws {
+                try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request) { results in
+                    #expect(results.buildDescriptionInfo.source == expected)
+                    #expect(cache.isAncestor(of: results.buildDescriptionInfo.buildDescription.manifestPath))
+                    results.checkNoDiagnostics()
+                }
+            }
+
+            try await checkDescription(.new, in: firstCache)
+            try await checkDescription(.inMemoryCache, in: firstCache)
+            try localFS.write(config, contents: "OTHER_CFLAGS = -DSECOND")
+            try await checkDescription(useArena ? .inMemoryCache : .new, in: firstCache)
+            try localFS.write(sdk.join("SDKSettings.json"), contents: "{}")
+            try await checkDescription(useArena ? .inMemoryCache : .new, in: firstCache)
+
+            let movedCache = tmp.join("moved-cache-directory")
+            try localFS.write(overrides, contents: ByteString(encodingAsUTF8: "BUILD_DESCRIPTION_CACHE_DIR = \(movedCache.str)"))
+            try await checkDescription(.new, in: movedCache)
+            try await checkDescription(.inMemoryCache, in: movedCache)
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func indexOverlayUsesRequestSettings() async throws {
+        try await withTemporaryDirectory { tmp in
+            let project = TestProject("Project", groupTree: TestGroup("Sources"), targets: [
+                TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGNING_ALLOWED": "NO", "SUPPORTED_PLATFORMS": "macosx", "SDKROOT": "macosx", "ALWAYS_SEARCH_USER_PATHS": "NO"]),
+                ]),
+            ])
+            let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
+            let overrides = tmp.join("Index.xcconfig")
+            let arena = ArenaInfo.indexBuildArena(derivedDataRoot: tmp.join("DerivedData"))
+            let parameters = BuildParameters(action: .indexBuild, configuration: "Debug", activeRunDestination: .macOS, arena: arena)
+            let requestParameters = BuildParameters(action: .indexBuild, configuration: "Debug", activeRunDestination: .macOS, commandLineConfigOverridesPath: overrides, arena: arena)
+            let target = tester.workspace.projects[0].targets[0]
+            let request = BuildRequest(parameters: requestParameters, buildTargets: [.init(parameters: parameters, target: target)], continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false, buildCommand: .prepareForIndexing(buildOnlyTheseTargets: [target], enableIndexBuildArena: true))
+            for name in ["Products", "UpdatedProducts"] {
+                let products = tmp.join(name)
+                try localFS.write(overrides, contents: ByteString(encodingAsUTF8: "SYMROOT = \(products.str)"))
+                try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request) { results in
+                    #expect(results.buildDescriptionInfo.source == .new)
+                    try results.checkTask(.matchRuleType("WriteAuxiliaryFile"), .matchRuleItemBasename("index-overlay.yaml")) { task in
+                        let input = try #require((task.action as? AuxiliaryFileTaskAction)?.context.input)
+                        let overlay = try localFS.read(input).asString
+                        #expect(overlay.contains(products.str))
+                    }
+                    results.checkNoDiagnostics()
+                }
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func linkageUsesProjectSettingsOutsideTheBuiltConfiguration() async throws {
+        try await withTemporaryDirectory { tmp in
+            let library = TestProject("Framework", groupTree: TestGroup("Sources", children: [TestFile("Debug.xcconfig")]), buildConfigurations: [
+                TestBuildConfiguration("Debug", baseConfig: "Debug.xcconfig"),
+                TestBuildConfiguration("Release", buildSettings: ["PRODUCT_NAME": "Library", "CODE_SIGNING_ALLOWED": "NO"]),
+            ], targets: [
+                TestStandardTarget("Library", type: .framework, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "Library"]),
+                    TestBuildConfiguration("Release", impartedBuildProperties: .init(buildSettings: ["OTHER_CFLAGS": "-DLINKED_LIBRARY"])),
+                ], productReferenceName: "$(PRODUCT_NAME).framework"),
+            ])
+            let tool = TestProject("App", groupTree: TestGroup("Sources", children: [TestFile("main.c"), TestFile("Library.framework")]), targets: [
+                TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["IMPLICIT_DEPENDENCY_DOMAIN": "Common", "PRODUCT_NAME": "Tool", "CODE_SIGNING_ALLOWED": "NO", "CLANG_USE_RESPONSE_FILE": "NO", "CLANG_ENABLE_EXPLICIT_MODULES": "NO"]),
+                ], buildPhases: [
+                    TestSourcesBuildPhase(["main.c"]),
+                    TestFrameworksBuildPhase(["Library.framework"]),
+                ], dependencies: ["Library"]),
+            ])
+            let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [library, tool]), simulated: false)
+            let config = tester.workspace.projects[0].sourceRoot.join("Debug.xcconfig")
+            try localFS.createDirectory(config.dirname, recursive: true)
+            let arena = ArenaInfo.buildArena(derivedDataRoot: tmp.join("DerivedData"))
+            let debug = BuildParameters(configuration: "Debug", arena: arena)
+            let release = BuildParameters(configuration: "Release", arena: arena)
+            let request = BuildRequest(parameters: debug, buildTargets: [
+                .init(parameters: debug, target: tester.workspace.projects[1].targets[0]),
+                .init(parameters: release, target: tester.workspace.projects[0].targets[0]),
+            ], continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
+            for domain in ["Common", "Unrelated"] {
+                try localFS.write(config, contents: ByteString(encodingAsUTF8: "IMPLICIT_DEPENDENCY_DOMAIN = \(domain)"))
+                try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request) { results in
+                    #expect(results.buildDescriptionInfo.source == .new)
+                    results.checkTask(.matchRuleType("CompileC"), .matchRuleItemBasename("main.c")) { task in
+                        #expect(task.commandLineAsStrings.contains("-DLINKED_LIBRARY") == (domain == "Common"))
+                    }
+                    results.checkNoDiagnostics()
+                }
             }
         }
     }

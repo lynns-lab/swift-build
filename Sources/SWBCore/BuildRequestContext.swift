@@ -52,6 +52,16 @@ public final class BuildRequestContext: Sendable {
         workspaceContext.fs
     }
 
+    /// The project whose settings affect the cache directory, if any.
+    package func cacheDirectoryProject(for request: BuildRequest) -> Project? {
+        if request.enableIndexBuildArena, request.parameters.arena != nil { return nil }
+        let projects = workspaceContext.workspace.projects
+        if let project = projects.only { return project }
+        if request.parameters.arena?.buildIntermediatesPath.isAbsolute == true { return nil }
+        // Project-style builds with nested projects use the first project's settings because the flattened PIF does not identify the top-level project.
+        return projects.first
+    }
+
     /// Returns the path in which the `XCBuildData` directory will live. That location is used to cache build descriptions for a particular workspace and request, the manifest, and the `build.db` database for llbuild.
     package func cacheDirectory(for request: BuildRequest) throws -> Path {
         // Make this more efficient for index queries if the index build arena is enabled.
@@ -59,17 +69,12 @@ public final class BuildRequestContext: Sendable {
             return arena.buildIntermediatesPath
         }
 
-        // Get settings for the sole project if there is only one, otherwise the workspace-global settings.
-        let settings: Settings = {
-            if let onlyProject = workspaceContext.workspace.projects.only {
-                return getCachedSettings(request.parameters, project: onlyProject)
-            }
-            // FIXME: For project-style builds (no workspace arena), we shouldn't grab the first project, because "first" doesn't have any special meaning. Ideally we'd pick the top-level project specifically. However, that is not currently possible due to the fact that the PIF is flattened. So we preserve existing behavior for now to avoid breaking the non-workspace, nested-projects use case.
-            if let firstProject = workspaceContext.workspace.projects.first, !(request.parameters.arena?.buildIntermediatesPath.isAbsolute ?? false) {
-                return getCachedSettings(request.parameters, project: firstProject)
-            }
-            return getCachedSettings(request.parameters)
-        }()
+        let settings: Settings
+        if let project = cacheDirectoryProject(for: request) {
+            settings = getCachedSettings(request.parameters, project: project)
+        } else {
+            settings = getCachedSettings(request.parameters)
+        }
 
         // This is an override to specifically enable a legacy build location workflow for some projects (rdar://52005109). It should not be leveraged, relied upon, or in any way considered a good thing to build upon.
         let overrideDir = settings.globalScope.evaluate(BuiltinMacros.BUILD_DESCRIPTION_CACHE_DIR)

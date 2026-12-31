@@ -34,16 +34,18 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         let signature: String
         let buildParameters: BuildParameters
         let provisioningInputs: ProvisioningTaskInputs
-        let macroConfigSignature: FilesSignature
-        let sdkInputs: Settings.SDKInputs?
+        let settingsInputs: SettingsInputs
         let specializeGuidForActiveRunDestination: Bool
     }
 
-    struct ProjectMetadata: Codable, Hashable, Sendable {
-        let name: String
-        /// Only for the first project, whose settings choose the cache directory. Other projects' xcconfig files are covered by their targets.
-        let macroConfigSignature: FilesSignature?
+    struct SettingsInputs: Codable, Hashable, Sendable {
+        let macroConfigSignature: FilesSignature
         let sdkInputs: Settings.SDKInputs?
+
+        init(_ settings: Settings) {
+            macroConfigSignature = settings.inputPathsAffectingSettingsSignature
+            sdkInputs = settings.sdkInputs
+        }
     }
 
     let workspaceSignature: String
@@ -53,7 +55,9 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
     let buildCommandCategory: BuildCommandCategory
     let enableStaleFileRemoval: Bool
     let targets: [TargetMetadata]
-    let projects: [ProjectMetadata]
+    let projects: [String]
+    let workspaceInputs: SettingsInputs
+    let firstProjectInputs: SettingsInputs?
     let systemInfo: SystemInfo?
     let userInfo: UserInfo?
     let developerPath: Path
@@ -90,17 +94,18 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
                 signature: $0.target.signature,
                 buildParameters: $0.parameters,
                 provisioningInputs: request.provisioningInputs(for: $0),
-                macroConfigSignature: settings.inputPathsAffectingSettingsSignature,
-                sdkInputs: settings.sdkInputs,
+                settingsInputs: SettingsInputs(settings),
                 specializeGuidForActiveRunDestination: $0.specializeGuidForActiveRunDestination)
         }
-        let firstProjectGUID = request.workspaceContext.workspace.projects.first?.guid
-        projects = request.workspaceContext.workspace.projects.map {
-            let settings = $0.guid == firstProjectGUID ? request.buildRequestContext.getCachedSettings(request.buildRequest.parameters, project: $0) : nil
-            return ProjectMetadata(
-                name: $0.name,
-                macroConfigSignature: settings?.inputPathsAffectingSettingsSignature,
-                sdkInputs: settings?.sdkInputs)
+        let workspace = request.workspaceContext.workspace
+        projects = workspace.projects.map(\.name)
+        // Workspace tasks such as the index overlay use request parameters even when individual targets have different overrides.
+        workspaceInputs = SettingsInputs(request.buildRequestContext.getCachedSettings(request.buildRequest.parameters))
+        // Linkage and header maps can read settings outside the configured target graph. Only a project with no targets can be ruled out without evaluating those settings.
+        if let project = workspace.projects.first, !project.targets.isEmpty || request.buildRequestContext.cacheDirectoryProject(for: request.buildRequest) != nil {
+            firstProjectInputs = SettingsInputs(request.buildRequestContext.getCachedSettings(request.buildRequest.parameters, project: project))
+        } else {
+            firstProjectInputs = nil
         }
         systemInfo = request.workspaceContext.systemInfo
         userInfo = request.workspaceContext.userInfo?.filteredUserInfoForSignature
