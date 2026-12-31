@@ -1410,6 +1410,11 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
     func sharingBetweenTargets() async throws {
 
         try await withTemporaryDirectory { tmpDir in
+            let additional = tmpDir.join("MetadataOnly.sdk")
+            try await writeSDK(name: additional.basename, parentDir: tmpDir, settings: [
+                "CanonicalName": "test.metadata1.0",
+                "IsBaseSDK": "NO",
+            ])
             let testWorkspace = TestWorkspace(
                 "Test",
                 sourceRoot: tmpDir.join("Test"),
@@ -1443,6 +1448,7 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
                             TestStandardTarget(
                                 "Library_2",
                                 type: .staticLibrary,
+                                buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": additional.str])],
                                 buildPhases: [
                                     TestSourcesBuildPhase(["file_2.c"]),
                                 ]),

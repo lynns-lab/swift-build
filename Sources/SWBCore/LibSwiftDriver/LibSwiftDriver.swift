@@ -19,6 +19,11 @@ import TSCBasic
 
 public import SWBUtil
 
+struct SwiftDriverSDKSignatures: Sendable {
+    let target: String
+    let explicitModule: String
+}
+
 public protocol SwiftGlobalExplicitDependencyGraph : AnyObject {
     /// Register a collection of driver jobs in the graph, de-duplicating them in the process
     /// - Parameters:
@@ -172,10 +177,13 @@ public final class SwiftModuleDependencyGraph: SwiftGlobalExplicitDependencyGrap
     ///   - tempDirPath: The directory which should be used to output modules
     ///   - environment: The environment to use for executing jobs
     ///   - eagerCompilationEnabled: Flag to indicate state of eager compilation in Swift
+    ///   - sdkInputsSignature: The SDK metadata signature used for incremental compilation and target jobs.
+    ///   - explicitModuleSDKInputsSignature: The base SDK signature for modules shared by targets with different additional SDKs.
     ///   - casOptions: The CAS configuration option and `nil` if no CAS is needed
     /// - Returns: A tuple containing a boolean indicating success and an array of diagnostics
-    public func planBuild(key: String, compilerLocation: LibSwiftDriver.CompilerLocation, target: ConfiguredTarget, args: [String], workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, environment: [String: String], eagerCompilationEnabled: Bool, sdkInputsSignature: String, casOptions: CASOptions?) -> (success: Bool, diagnostics: [SWBUtil.Diagnostic]) {
-        let result = LibSwiftDriver.createAndPlan(for: self, compilerLocation: compilerLocation, target: target, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: args, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkInputsSignature: sdkInputsSignature, casOptions: casOptions)
+    public func planBuild(key: String, compilerLocation: LibSwiftDriver.CompilerLocation, target: ConfiguredTarget, args: [String], workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, environment: [String: String], eagerCompilationEnabled: Bool, sdkInputsSignature: String, explicitModuleSDKInputsSignature: String? = nil, casOptions: CASOptions?) -> (success: Bool, diagnostics: [SWBUtil.Diagnostic]) {
+        let sdkSignatures = SwiftDriverSDKSignatures(target: sdkInputsSignature, explicitModule: explicitModuleSDKInputsSignature ?? sdkInputsSignature)
+        let result = LibSwiftDriver.createAndPlan(for: self, compilerLocation: compilerLocation, target: target, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: args, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkSignatures: sdkSignatures, casOptions: casOptions)
         if let driver = result.driver {
             register(key: key, driver: driver)
             return (true, result.diagnostics)
@@ -205,7 +213,7 @@ public final class SwiftModuleDependencyGraph: SwiftGlobalExplicitDependencyGrap
     ) throws {
         let diagnosticsEngine = TSCBasic.DiagnosticsEngine(handlers: [Driver.stderrDiagnosticsHandler])
         // The planned build was planned before, and its jobs' signatures already include the SDK's. It doesn't plan more jobs, so there's nothing to sign here.
-        let driver = try LibSwiftDriver(graph: self, compilerLocation: compilerLocation, target: target, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: commandLine, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkInputsSignature: "", diagnosticsEngine: diagnosticsEngine, casOptions: casOptions)
+        let driver = try LibSwiftDriver(graph: self, compilerLocation: compilerLocation, target: target, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: commandLine, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkSignatures: .init(target: "", explicitModule: ""), diagnosticsEngine: diagnosticsEngine, casOptions: casOptions)
         driver.setPlannedBuild(plannedBuild)
         register(key: key, driver: driver)
     }
@@ -452,20 +460,20 @@ class Executor: DriverExecutor {
     let fileSystem: any FileSystem
     let env: [String: String]
     let eagerCompilationEnabled: Bool
-    let sdkInputsSignature: String
+    let sdkSignatures: SwiftDriverSDKSignatures
     private(set) weak var explicitDependencyGraph: (any SwiftGlobalExplicitDependencyGraph)?
     let workingDirectory: Path
 
     private var plannedBuild: LibSwiftDriver.PlannedBuild?
 
-    init(resolver: ArgsResolver, explicitModulesResolver: ArgsResolver, explicitDependencyGraph: (any SwiftGlobalExplicitDependencyGraph)?, workingDirectory: Path, fileSystem: any FileSystem, env: [String: String], eagerCompilationEnabled: Bool, sdkInputsSignature: String) {
+    init(resolver: ArgsResolver, explicitModulesResolver: ArgsResolver, explicitDependencyGraph: (any SwiftGlobalExplicitDependencyGraph)?, workingDirectory: Path, fileSystem: any FileSystem, env: [String: String], eagerCompilationEnabled: Bool, sdkSignatures: SwiftDriverSDKSignatures) {
         self.resolver = resolver
         self.explicitModulesResolver = explicitModulesResolver
         self.explicitDependencyGraph = explicitDependencyGraph
         self.fileSystem = fileSystem
         self.env = env
         self.eagerCompilationEnabled = eagerCompilationEnabled
-        self.sdkInputsSignature = sdkInputsSignature
+        self.sdkSignatures = sdkSignatures
         self.workingDirectory = workingDirectory
     }
 
@@ -498,7 +506,7 @@ class Executor: DriverExecutor {
         guard self.plannedBuild == nil else {
             throw StubError.error("Unexpected extra workload from Swift driver.")
         }
-        self.plannedBuild = try LibSwiftDriver.PlannedBuild(workload: workload, argsResolver: self.resolver, explicitModulesResolver: self.explicitModulesResolver, jobExecutionDelegate: delegate, globalExplicitDependencyJobGraph: explicitDependencyGraph, workingDirectory: workingDirectory, eagerCompilationEnabled: eagerCompilationEnabled, sdkInputsSignature: sdkInputsSignature)
+        self.plannedBuild = try LibSwiftDriver.PlannedBuild(workload: workload, argsResolver: self.resolver, explicitModulesResolver: self.explicitModulesResolver, jobExecutionDelegate: delegate, globalExplicitDependencyJobGraph: explicitDependencyGraph, workingDirectory: workingDirectory, eagerCompilationEnabled: eagerCompilationEnabled, sdkSignatures: sdkSignatures)
     }
 
     func checkNonZeroExit(args: String..., environment: [String : String]) throws -> String {
@@ -590,7 +598,7 @@ public final class LibSwiftDriver {
     public let commandLine: [String]
     /// Indicates if the driver will create jobs for emitting modules which unblock downstream targets
     public let eagerCompilationEnabled: Bool
-    let sdkInputsSignature: String
+    let sdkSignatures: SwiftDriverSDKSignatures
     /// Compiler location for the build
     public let compilerLocation: CompilerLocation
 
@@ -607,7 +615,7 @@ public final class LibSwiftDriver {
             return build
         }
         // If the executor has no planned build at this stage, there were no jobs to execute
-        return try! PlannedBuild(workload: .all([]), argsResolver: self.resolver, explicitModulesResolver: self.explicitModulesResolver, jobExecutionDelegate: nil, globalExplicitDependencyJobGraph: nil, workingDirectory: workingDirectory, eagerCompilationEnabled: self.eagerCompilationEnabled, sdkInputsSignature: self.sdkInputsSignature)
+        return try! PlannedBuild(workload: .all([]), argsResolver: self.resolver, explicitModulesResolver: self.explicitModulesResolver, jobExecutionDelegate: nil, globalExplicitDependencyJobGraph: nil, workingDirectory: workingDirectory, eagerCompilationEnabled: self.eagerCompilationEnabled, sdkSignatures: self.sdkSignatures)
     }
 
     public func setPlannedBuild(_ plannedBuild: PlannedBuild) {
@@ -616,7 +624,7 @@ public final class LibSwiftDriver {
 
     var intermoduleDependencyGraph: InterModuleDependencyGraph?
 
-    init(graph: SwiftModuleDependencyGraph?, compilerLocation: CompilerLocation, target: ConfiguredTarget?, workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, commandLine: [String], environment: [String: String], eagerCompilationEnabled: Bool, sdkInputsSignature: String, diagnosticsEngine: TSCBasic.DiagnosticsEngine, casOptions: CASOptions?) throws {
+    init(graph: SwiftModuleDependencyGraph?, compilerLocation: CompilerLocation, target: ConfiguredTarget?, workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, commandLine: [String], environment: [String: String], eagerCompilationEnabled: Bool, sdkSignatures: SwiftDriverSDKSignatures, diagnosticsEngine: TSCBasic.DiagnosticsEngine, casOptions: CASOptions?) throws {
         self.target = target
         self.workingDirectory = workingDirectory
         self.tempDirPath = tempDirPath
@@ -625,14 +633,14 @@ public final class LibSwiftDriver {
 
         // Public API should not expose SwiftDriver types so do the mapping here.
         self.eagerCompilationEnabled = eagerCompilationEnabled
-        self.sdkInputsSignature = sdkInputsSignature
+        self.sdkSignatures = sdkSignatures
         // rdar://91153940 Inject file system, diagnostics engine and environment
         let fileSystem = localFileSystem
         self.resolver = try ArgsResolver(fileSystem: fileSystem, temporaryDirectory: VirtualPath(path: tempDirPath.str))
         self.explicitModulesResolver = try ArgsResolver(fileSystem: fileSystem, temporaryDirectory: VirtualPath(path: explicitModulesTempDirPath.str))
-        self.executor = Executor(resolver: resolver, explicitModulesResolver: explicitModulesResolver, explicitDependencyGraph: graph, workingDirectory: workingDirectory, fileSystem: fileSystem, env: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkInputsSignature: sdkInputsSignature)
+        self.executor = Executor(resolver: resolver, explicitModulesResolver: explicitModulesResolver, explicitDependencyGraph: graph, workingDirectory: workingDirectory, fileSystem: fileSystem, env: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkSignatures: sdkSignatures)
         self.diagnosticsEngine = diagnosticsEngine
-        (self.driver, _) = try Self.createDriverAndOracle(graph: graph, compilerLocation: compilerLocation, casOptions: casOptions, executor: executor, commandLine: commandLine, environment: environment, incrementalInvalidationKey: sdkInputsSignature, diagnosticsEngine: diagnosticsEngine)
+        (self.driver, _) = try Self.createDriverAndOracle(graph: graph, compilerLocation: compilerLocation, casOptions: casOptions, executor: executor, commandLine: commandLine, environment: environment, incrementalInvalidationKey: sdkSignatures.target, diagnosticsEngine: diagnosticsEngine)
     }
 
     fileprivate static func createDriverAndOracle(
@@ -722,7 +730,7 @@ public final class LibSwiftDriver {
     static func frontendCommandLine(compilerLocation: CompilerLocation, inputPath: Path, workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, commandLine: [String], environment: [String: String], eagerCompilationEnabled: Bool, casOptions: CASOptions?) -> (commandLine: [String]?, diagnostics: [SWBUtil.Diagnostic]) {
         let diagnosticsEngine = TSCBasic.DiagnosticsEngine(handlers: [])
         do {
-            let shim = try LibSwiftDriver(graph: nil, compilerLocation: compilerLocation, target: nil, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: commandLine, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkInputsSignature: "", diagnosticsEngine: diagnosticsEngine, casOptions: casOptions)
+            let shim = try LibSwiftDriver(graph: nil, compilerLocation: compilerLocation, target: nil, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: commandLine, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkSignatures: .init(target: "", explicitModule: ""), diagnosticsEngine: diagnosticsEngine, casOptions: casOptions)
             let (success, diagnostics, jobs) = shim.run(dryRun: true)
             if !success {
                 return (nil, diagnostics)
@@ -749,11 +757,11 @@ public final class LibSwiftDriver {
         }
     }
 
-    fileprivate static func createAndPlan(for graph: SwiftModuleDependencyGraph, compilerLocation: CompilerLocation, target: ConfiguredTarget, workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, commandLine: [String], environment: [String: String], eagerCompilationEnabled: Bool, sdkInputsSignature: String, casOptions: CASOptions?) -> (driver: LibSwiftDriver?, diagnostics: [SWBUtil.Diagnostic]) {
+    fileprivate static func createAndPlan(for graph: SwiftModuleDependencyGraph, compilerLocation: CompilerLocation, target: ConfiguredTarget, workingDirectory: Path, tempDirPath: Path, explicitModulesTempDirPath: Path, commandLine: [String], environment: [String: String], eagerCompilationEnabled: Bool, sdkSignatures: SwiftDriverSDKSignatures, casOptions: CASOptions?) -> (driver: LibSwiftDriver?, diagnostics: [SWBUtil.Diagnostic]) {
         let diagnosticsEngine = TSCBasic.DiagnosticsEngine(handlers: [])
 
         do {
-            let shim = try LibSwiftDriver(graph: graph, compilerLocation: compilerLocation, target: target, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: commandLine, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkInputsSignature: sdkInputsSignature, diagnosticsEngine: diagnosticsEngine, casOptions: casOptions)
+            let shim = try LibSwiftDriver(graph: graph, compilerLocation: compilerLocation, target: target, workingDirectory: workingDirectory, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, commandLine: commandLine, environment: environment, eagerCompilationEnabled: eagerCompilationEnabled, sdkSignatures: sdkSignatures, diagnosticsEngine: diagnosticsEngine, casOptions: casOptions)
             let (success, diagnostics, _) = shim.run()
             guard success, !diagnosticsEngine.hasErrors else {
                 return (nil, diagnostics)

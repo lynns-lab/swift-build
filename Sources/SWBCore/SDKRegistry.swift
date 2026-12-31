@@ -128,10 +128,10 @@ public final class SDK: Sendable {
 
     /// Use the local file signature to avoid rereading the SDK for every target.
     /// Only metadata contents can identify the same SDK installed on different machines.
-    package func sharedSwiftPlanSignature(for inputsSignature: String) throws -> String {
+    package func sharedSwiftPlanSignature(for inputsSignature: String, sparseSDKs: [SDK] = []) throws -> String {
         try sharedSwiftPlanSignatures.getOrInsert(inputsSignature) {
             let hash = SHA256Context()
-            for path in inputSignaturePaths {
+            for path in inputSignaturePaths + sparseSDKs.flatMap(\.inputSignaturePaths) {
                 do {
                     let contents = try localFS.read(path)
                     hash.add(number: Int64(contents.count))

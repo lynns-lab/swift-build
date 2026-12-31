@@ -72,6 +72,31 @@ fileprivate struct SwiftTaskConstructionTests: CoreBasedTests {
                 #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
             }
         }
+
+        try await withTemporaryDirectory { tmp in
+            let additional = tmp.join("Headers.sdk")
+            try await writeSDK(name: additional.basename, parentDir: tmp, settings: [
+                "CanonicalName": "test.headers1.0",
+                "IsBaseSDK": "NO",
+            ])
+            for shared in [false, true] {
+                var overrides = shared ? remote.overrides : [:]
+                overrides["ADDITIONAL_SDKS"] = additional.str
+                let parameters = BuildParameters(configuration: "Debug", overrides: overrides)
+                try await tester.checkBuild(parameters, runDestination: .macOS) { results in
+                    let sparse = try #require(results.buildPlanRequest.workspaceContext.sdkRegistry.lookup(additional))
+                    let combined = FilesSignature(sdk.inputSignaturePaths + sparse.inputSignaturePaths).hexString
+                    try results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                        let payload = try #require((task.execTask.payload as? SwiftTaskPayload)?.driverPayload)
+                        let targetSignature = shared ? try sdk.sharedSwiftPlanSignature(for: combined, sparseSDKs: [sparse]) : combined
+                        let moduleSignature = shared ? try sdk.sharedSwiftPlanSignature(for: expected) : expected
+                        #expect(payload.sdkInputsSignature == targetSignature)
+                        #expect(payload.explicitModuleSDKInputsSignature == moduleSignature)
+                        #expect(task.execTask.additionalSignatureData.contains("SDK:\(combined)"))
+                    }
+                }
+            }
+        }
     }
 
     @Test(.requireSDKs(.macOS))

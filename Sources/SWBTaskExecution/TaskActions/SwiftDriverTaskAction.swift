@@ -129,6 +129,7 @@ final public class SwiftDriverTaskAction: TaskAction, BuildValueValidatingTaskAc
                                                                             environment: environment,
                                                                             eagerCompilationEnabled: driverPayload.eagerCompilationEnabled,
                                                                             sdkInputsSignature: driverPayload.sdkInputsSignature,
+                                                                            explicitModuleSDKInputsSignature: driverPayload.explicitModuleSDKInputsSignature,
                                                                             casOptions: driverPayload.casOptions)
 
             // Read and emit any serialized diagnostics reported by the scanner. Then report any diagnostics from planBuild

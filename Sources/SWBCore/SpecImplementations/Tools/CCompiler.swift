@@ -599,6 +599,12 @@ public class ClangCompilerSpec : CompilerSpec, SpecIdentifierType, GCCCompatible
         /// Cache of constant flags, keyed by the scope and input file type.
         private let constantFlagsCache = Registry<ConstantFlagsKey, ConstantFlags>()
 
+        // Clang can share one PCM between targets with different sparse SDKs. Module tasks
+        // track headers outside the base SDK directly. Scans and compiles track both SDK kinds.
+        let moduleSDKInputsSignature = LazyCache<any CommandProducer, String> { producer in
+            producer.sparseSDKs.isEmpty ? producer.sdkInputsSignature : (producer.sdk?.inputsSignature ?? "")
+        }
+
         required init() { }
 
         func getStandardFlags(_ spec: ClangCompilerSpec, producer: any CommandProducer, scope: MacroEvaluationScope, optionContext: (any BuildOptionGenerationContext)?, delegate: any TaskGenerationDelegate, inputFileType: FileTypeSpec) -> ConstantFlags {
@@ -1084,7 +1090,7 @@ public class ClangCompilerSpec : CompilerSpec, SpecIdentifierType, GCCCompatible
                     verifyingModule: verifyingModule(cbc),
                     shouldGenerateReproducerForErrors: cbc.scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_ENABLE_REPRODUCER_FOR_ERRORS),
                     reproducerOutputPath: cbc.scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_REPRODUCER_OUTPUT_PATH).nilIfEmpty,
-                    sdkInputsSignature: cbc.producer.sdkInputsSignature
+                    sdkInputsSignature: cbc.producer.getSpecDataCache(self, cacheType: DataCache.self).moduleSDKInputsSignature.getValue(cbc.producer)
                 )
                 let explicitModulesSignatureData = cachedBuild ? "cached" : nil
 

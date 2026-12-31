@@ -87,7 +87,7 @@ public struct SwiftDriverJob: Serializable, CustomDebugStringConvertible {
     /// Cache keys for the swift-frontend invocation (one key per output producing input)
     public let cacheKeys: [String]
 
-    fileprivate init(job: SwiftDriver.Job, resolver: ArgsResolver, explicitModulesResolver: ArgsResolver, sdkInputsSignature: String) throws {
+    fileprivate init(job: SwiftDriver.Job, resolver: ArgsResolver, explicitModulesResolver: ArgsResolver, sdkSignatures: SwiftDriverSDKSignatures) throws {
         let categorizer = SwiftDriverJobCategorizer(job)
         self.ruleInfoType = categorizer.ruleInfoType()
         self.moduleName = job.moduleName
@@ -96,6 +96,7 @@ public struct SwiftDriverJob: Serializable, CustomDebugStringConvertible {
         self.outputs = try job.outputs.map { try Path(resolver.resolve(.path($0.file))) }
         self.descriptionForLifecycle = job.descriptionForLifecycle
         let chosenResolver = categorizer.isExplicitDependencyBuild ? explicitModulesResolver : resolver
+        let sdkSignature = categorizer.isExplicitDependencyBuild ? sdkSignatures.explicitModule : sdkSignatures.target
         let args: ResolvedCommandLine = try chosenResolver.resolveArgumentList(for: job, useResponseFiles: .heuristic)
         switch args {
         case .plain(let args):
@@ -104,7 +105,7 @@ public struct SwiftDriverJob: Serializable, CustomDebugStringConvertible {
             for arg in args {
                 ctx.add(string: arg)
             }
-            ctx.add(string: sdkInputsSignature)
+            ctx.add(string: sdkSignature)
             self.commandLineSignature = ctx.signature
             self.kind = categorizer.isExplicitDependencyBuild ? .explicitModule(uniqueID: args.hashValue) : .target
         case .usingResponseFile(resolved: let args, responseFileContents: let responseFileContents):
@@ -114,7 +115,7 @@ public struct SwiftDriverJob: Serializable, CustomDebugStringConvertible {
             for arg in responseFileContents {
                 ctx.add(string: arg)
             }
-            ctx.add(string: sdkInputsSignature)
+            ctx.add(string: sdkSignature)
             self.commandLineSignature = ctx.signature
             self.kind = categorizer.isExplicitDependencyBuild ? .explicitModule(uniqueID: responseFileContents.hashValue) : .target
         }
@@ -279,8 +280,8 @@ extension LibSwiftDriver {
         /// Protect the PlannedBuild's shared state
         let dispatchQueue: SWBQueue
         let eagerCompilationEnabled: Bool
-        /// A signature of the SDK's metadata files, which is part of every job's signature. It's only used to wrap jobs which are planned after the build, so it's empty for a deserialized build.
-        let sdkInputsSignature: String
+        /// SDK signatures for jobs discovered after the initial planning pass. Deserialized plans have no further jobs.
+        let sdkSignatures: SwiftDriverSDKSignatures
         /// State for incremental compilation
         private weak var incrementalCompilationState: IncrementalCompilationState?
         /// Mapping from filePaths to the index of the job producing the file at this path
@@ -399,7 +400,7 @@ extension LibSwiftDriver {
                 globalExplicitDependencyJobGraph: globalExplicitDependencyJobGraph,
                 workingDirectory: workingDirectory,
                 eagerCompilationEnabled: eagerCompilationEnabled,
-                sdkInputsSignature: ""
+                sdkSignatures: .init(target: "", explicitModule: "")
             )
             self.wasDeserialized = true
 
@@ -408,7 +409,7 @@ extension LibSwiftDriver {
             }
         }
 
-        internal convenience init(workload: SwiftDriver.DriverExecutorWorkload, argsResolver: ArgsResolver, explicitModulesResolver: ArgsResolver, jobExecutionDelegate: (any JobExecutionDelegate)?, globalExplicitDependencyJobGraph: (any SwiftGlobalExplicitDependencyGraph)?, workingDirectory: Path, eagerCompilationEnabled: Bool, sdkInputsSignature: String) throws {
+        internal convenience init(workload: SwiftDriver.DriverExecutorWorkload, argsResolver: ArgsResolver, explicitModulesResolver: ArgsResolver, jobExecutionDelegate: (any JobExecutionDelegate)?, globalExplicitDependencyJobGraph: (any SwiftGlobalExplicitDependencyGraph)?, workingDirectory: Path, eagerCompilationEnabled: Bool, sdkSignatures: SwiftDriverSDKSignatures) throws {
             let incrementalCompilationState: IncrementalCompilationState?
             let jobsToWrap: [SwiftDriver.Job]
             switch workload.kind {
@@ -425,7 +426,7 @@ extension LibSwiftDriver {
             }
 
             try self.init(
-                driverJobs: try Self.wrapJobs(jobsToWrap, argsResolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkInputsSignature: sdkInputsSignature),
+                driverJobs: try Self.wrapJobs(jobsToWrap, argsResolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkSignatures: sdkSignatures),
                 driverTargetJobs: driverTargetJobs,
                 incrementalCompilationState: incrementalCompilationState,
                 argsResolver: argsResolver,
@@ -434,7 +435,7 @@ extension LibSwiftDriver {
                 globalExplicitDependencyJobGraph: globalExplicitDependencyJobGraph,
                 workingDirectory: workingDirectory,
                 eagerCompilationEnabled: eagerCompilationEnabled,
-                sdkInputsSignature: sdkInputsSignature
+                sdkSignatures: sdkSignatures
             )
         }
 
@@ -452,7 +453,7 @@ extension LibSwiftDriver {
             globalExplicitDependencyJobGraph: (any SwiftGlobalExplicitDependencyGraph)?,
             workingDirectory: Path,
             eagerCompilationEnabled: Bool,
-            sdkInputsSignature: String
+            sdkSignatures: SwiftDriverSDKSignatures
         ) throws {
             guard let explicitDependencyJobGraph = globalExplicitDependencyJobGraph else {
                 fatalError("Explicit Modules Swift build plan invoked without a globalExplicitDependencyJobGraph.")
@@ -518,7 +519,7 @@ extension LibSwiftDriver {
             self.explicitModulesResolver = explicitModulesResolver
             self.jobExecutionDelegate = jobExecutionDelegate
             self.eagerCompilationEnabled = eagerCompilationEnabled
-            self.sdkInputsSignature = sdkInputsSignature
+            self.sdkSignatures = sdkSignatures
             self.workingDirectory = workingDirectory
 
             self.jobsUnfinished = Set(plannedTargetJobs.map { $0.key })
@@ -527,9 +528,9 @@ extension LibSwiftDriver {
             self.dispatchQueue = SWBQueue(label: "org.swift.swift-build.SwiftDriver.PlannedBuildExecutionQueue", autoreleaseFrequency: .workItem)
         }
 
-        private static func wrapJobs(_ jobs: [SwiftDriver.Job], argsResolver: ArgsResolver, explicitModulesResolver: ArgsResolver, sdkInputsSignature: String) throws -> [SwiftDriverJob] {
+        private static func wrapJobs(_ jobs: [SwiftDriver.Job], argsResolver: ArgsResolver, explicitModulesResolver: ArgsResolver, sdkSignatures: SwiftDriverSDKSignatures) throws -> [SwiftDriverJob] {
             try jobs.map { job in
-                try SwiftDriverJob(job: job, resolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkInputsSignature: sdkInputsSignature)
+                try SwiftDriverJob(job: job, resolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkSignatures: sdkSignatures)
             }
         }
 
@@ -691,7 +692,7 @@ extension LibSwiftDriver {
                 // Planning a compile job in full resolves and hashes its whole command line and looks each of its inputs up in
                 // the producer map, which takes seconds in a module with thousands of files, so only the other jobs get planned.
                 let otherJobs = skippedJobs.filter { $0.kind != .compile }
-                let wrappedJobs = try Self.wrapJobs(otherJobs, argsResolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkInputsSignature: sdkInputsSignature)
+                let wrappedJobs = try Self.wrapJobs(otherJobs, argsResolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkSignatures: sdkSignatures)
                 var jobs: [SwiftDriverJob] = []
                 try Self.addTargetJobs(wrappedJobs, to: &jobs, producing: &producerMap)
                 let plannedJobs: [PlannedSwiftDriverJob] = jobs.enumerated().map { index, jobToAdd in
@@ -739,7 +740,7 @@ extension LibSwiftDriver {
                 guard let newJobs = try incrementalCompilationState?.collectJobsDiscoveredToBeNeededAfterFinishing(job: driverTargetJobs[jobIndex], result: result) else {
                     return []
                 }
-                let wrappedJobs = try Self.wrapJobs(newJobs, argsResolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkInputsSignature: sdkInputsSignature)
+                let wrappedJobs = try Self.wrapJobs(newJobs, argsResolver: argsResolver, explicitModulesResolver: explicitModulesResolver, sdkSignatures: sdkSignatures)
                 var jobs: [SwiftDriverJob] = []
                 return try dispatchQueue.blocking_sync {
                     let plannedJobsRange = try Self.addTargetJobs(wrappedJobs, to: &jobs, producing: &producerMap)

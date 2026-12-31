@@ -193,8 +193,10 @@ import SWBProtocol
             try localFS.createDirectory(version.dirname, recursive: true)
             try await localFS.writePlist(version, ["ProductBuildVersion": "1A1"])
             let beforeVersionChange = FilesSignature(inputs)
+            let withSparseSDK = try apple.sharedSwiftPlanSignature(for: beforeVersionChange.hexString, sparseSDKs: [other])
             try await localFS.writePlist(version, ["ProductBuildVersion": "1A22"])
             #expect(beforeVersionChange != FilesSignature(inputs))
+            #expect(try apple.sharedSwiftPlanSignature(for: FilesSignature(inputs).hexString, sparseSDKs: [other]) != withSparseSDK)
 
             #expect(delegate.errors == [])
         }
