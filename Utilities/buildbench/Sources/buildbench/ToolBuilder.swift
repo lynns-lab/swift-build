@@ -22,14 +22,36 @@ struct ToolBuilder {
     var workDirectory: URL
     var side: String? = nil
     var verbose: Bool
+    var useLocalDependencies = ProcessInfo.processInfo.environment["SWIFTCI_USE_LOCAL_DEPS"] != nil
 
     private var logDirectory: URL { workDirectory.appending("logs") }
+    private var packageDirectory: URL { workDirectory.appending(side ?? "candidate") }
+    var swiftPMCheckout: URL { packageDirectory.appending("swiftpm") }
 
     private func log(_ name: String) -> URL? {
         verbose ? nil : logDirectory.appending("\(name)\(side.map { "-\($0)" } ?? "").log")
     }
 
     private var label: String { side.map { " (\($0))" } ?? "" }
+
+    func prepareLocalDependencies(candidate: URL) throws {
+        guard useLocalDependencies else { return }
+        let fs = FileManager.default
+        try fs.makeDirectory(packageDirectory)
+        // Local SwiftPM manifests look for ../swift-build. A revision clone is already
+        // there but needs the same sibling packages as the candidate checkout.
+        let localBuild = packageDirectory.appending("swift-build")
+        let isRevision = swiftBuildPath.path == localBuild.path
+        if !isRevision {
+            try fs.createSymbolicLink(at: localBuild, withDestinationURL: swiftBuildPath)
+        }
+        let root = (isRevision ? candidate : swiftBuildPath).deletingLastPathComponent()
+        for package in try fs.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
+            let name = package.lastPathComponent
+            guard !["swift-build", "swiftpm"].contains(name.lowercased()), fs.exists(package.appending("Package.swift")) else { continue }
+            try fs.createSymbolicLink(at: packageDirectory.appending(name), withDestinationURL: package)
+        }
+    }
 
     func buildSwiftBuild() async throws -> URL {
         try FileManager.default.makeDirectory(logDirectory)
@@ -47,14 +69,16 @@ struct ToolBuilder {
 
     func buildSwiftPM(url: String, revision: String) async throws -> (binDirectory: URL, revision: String) {
         try FileManager.default.makeDirectory(logDirectory)
-        let checkout = workDirectory.appending(side.map { "swiftpm-\($0)" } ?? "swiftpm")
+        let checkout = swiftPMCheckout
         print("==> Checking out SwiftPM\(label) \(revision) from \(url)")
         let commit = try await Git.checkout(url: url, revision: revision, into: checkout, submodules: false, log: log("checkout-swiftpm"))
         print("    \(commit)")
 
         print("==> Pointing SwiftPM\(label)'s swift-build dependency at \(swiftBuildPath.path)")
-        let package = ["swift", "package", "--package-path", checkout.path]
-        try await Command(arguments: package + ["edit", "swift-build", "--path", swiftBuildPath.path]).checked(log: log("edit-swift-build"))
+        if !useLocalDependencies {
+            let package = ["swift", "package", "--package-path", checkout.path]
+            try await Command(arguments: package + ["edit", "swift-build", "--path", swiftBuildPath.path]).checked(log: log("edit-swift-build"))
+        }
 
         print("==> Building SwiftPM\(label) (release)")
         let base = ["swift", "build", "-c", "release", "--package-path", checkout.path]

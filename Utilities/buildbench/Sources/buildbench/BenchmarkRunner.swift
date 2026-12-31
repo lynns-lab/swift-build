@@ -188,6 +188,7 @@ struct BenchmarkRunner {
             let options = spec.swiftpm ?? SwiftPMSpec()
             var args = [
                 try swiftpmBinDirectory(side).appending("swift-build").path,
+                "--build-system", "swiftbuild",
                 "--package-path", projectDirectory(side).path,
                 "--scratch-path", side.buildDirectory.path,
                 "--configuration", options.configuration,

@@ -17,14 +17,39 @@ import Testing
 @Test func failedCheckoutPreservesExistingScratchFiles() async throws {
     let fs = FileManager.default
     let scratch = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let existing = scratch.appendingPathComponent("swiftpm/notes.txt")
+    let builder = ToolBuilder(swiftBuildPath: scratch, workDirectory: scratch, verbose: false)
+    let existing = builder.swiftPMCheckout.appendingPathComponent("notes.txt")
     try fs.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
     defer { try? fs.removeItem(at: scratch) }
     try "unsaved".write(to: existing, atomically: true, encoding: .utf8)
 
-    let builder = ToolBuilder(swiftBuildPath: scratch, workDirectory: scratch, verbose: false)
     await #expect(throws: CommandFailure.self) {
         try await builder.buildSwiftPM(url: scratch.appendingPathComponent("missing").path, revision: "main")
     }
     #expect(try String(contentsOf: existing, encoding: .utf8) == "unsaved")
+}
+
+@Test func localDependenciesKeepSeparateSwiftBuildCheckouts() throws {
+    let fs = FileManager.default
+    let root = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let scratch = root.appending("scratch")
+    let candidate = root.appending("swift-build")
+    let baseline = scratch.appending("baseline/swift-build")
+    let driver = root.appending("swift-driver")
+    defer { try? fs.removeItem(at: root) }
+    for package in [candidate, baseline, driver, root.appending("swiftpm")] {
+        try fs.makeDirectory(package)
+        try "".write(to: package.appending("Package.swift"), atomically: true, encoding: .utf8)
+    }
+
+    for builder in [
+        ToolBuilder(swiftBuildPath: candidate, workDirectory: scratch, verbose: false, useLocalDependencies: true),
+        ToolBuilder(swiftBuildPath: baseline, workDirectory: scratch, side: "baseline", verbose: false, useLocalDependencies: true),
+    ] {
+        try builder.prepareLocalDependencies(candidate: candidate)
+        let siblings = builder.swiftPMCheckout.deletingLastPathComponent()
+        #expect(siblings.appending("swift-build").resolvingSymlinksInPath().path == builder.swiftBuildPath.resolvingSymlinksInPath().path)
+        #expect(siblings.appending("swift-driver").resolvingSymlinksInPath().path == driver.resolvingSymlinksInPath().path)
+        #expect(!fs.exists(builder.swiftPMCheckout))
+    }
 }

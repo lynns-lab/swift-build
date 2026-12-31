@@ -88,10 +88,12 @@ struct BuildBench: AsyncParsableCommand {
             results.xcode = try? await Command(arguments: ["xcrun", "xcodebuild", "-version"]).capture().replacingOccurrences(of: "\n", with: " ")
         }
         let builder = ToolBuilder(swiftBuildPath: swiftBuildPath, workDirectory: scratchDirectory, verbose: verbose)
+        try builder.prepareLocalDependencies(candidate: swiftBuildPath)
         let tools = try await buildTools(with: builder, for: specs, results: &results)
         var baselineTools: BuiltTools?
         if let baselinePath {
             let baselineBuilder = ToolBuilder(swiftBuildPath: baselinePath, workDirectory: scratchDirectory, side: "baseline", verbose: verbose)
+            try baselineBuilder.prepareLocalDependencies(candidate: swiftBuildPath)
             baselineTools = try await buildTools(with: baselineBuilder, for: specs, results: &results)
         }
 
@@ -145,7 +147,7 @@ struct BuildBench: AsyncParsableCommand {
         guard let commit = await Git.resolveCommit(baseline, in: swiftBuildPath) else {
             throw ValidationError("--baseline: '\(baseline)' is neither a swift-build checkout nor a revision in \(swiftBuildPath.path)")
         }
-        let checkout = scratchDirectory.appending("baseline-swift-build")
+        let checkout = scratchDirectory.appending("baseline/swift-build")
         print("==> Baseline: \(baseline) (\(commit)), checked out in \(checkout.path)")
         let logs = scratchDirectory.appending("logs")
         try FileManager.default.makeDirectory(logs)
