@@ -98,11 +98,12 @@ struct BuildBench: AsyncParsableCommand {
         }
 
         var failures = 0
-        for spec in specs {
+        for (index, spec) in specs.enumerated() {
+            let directory = scratchDirectory.appending("benchmarks").appending("\(index)-\(spec.name)")
             var result = BenchmarkResult(name: spec.name, spec: spec)
             result.spec.environment = spec.environment.mapValues { _ in "<redacted>" }
             do {
-                try await BenchmarkRunner(spec: spec, tools: tools, baselineTools: baselineTools, workDirectory: scratchDirectory, verbose: verbose).run(into: &result)
+                try await BenchmarkRunner(spec: spec, tools: tools, baselineTools: baselineTools, workDirectory: directory, verbose: verbose).run(into: &result)
             } catch {
                 failures += 1
                 result.error = String(describing: error)

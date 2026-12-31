@@ -14,6 +14,15 @@ import Foundation
 import Testing
 @testable import buildbench
 
+@Test func commandFailureReportsLogLocationWithoutCopyingProcessOutput() throws {
+    let log = FileManager.default.temporaryDirectory.appending(UUID().uuidString)
+    try "private diagnostic".write(to: log, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: log) }
+    let failure = CommandFailure(command: Command(arguments: ["swift", "build"]), status: .exited(1), log: log)
+    #expect(failure.description.contains(log.path))
+    #expect(!failure.description.contains("private diagnostic"))
+}
+
 @Test func failedCheckoutPreservesExistingScratchFiles() async throws {
     let fs = FileManager.default
     let scratch = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)

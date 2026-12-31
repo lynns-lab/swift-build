@@ -143,10 +143,6 @@ struct CommandFailure: Error, CustomStringConvertible {
         var message = "command failed (\(status)): \(command.displayString)"
         if let log {
             message += "\nlog: \(log.path)"
-            if let contents = try? String(contentsOf: log, encoding: .utf8) {
-                let tail = contents.split(separator: "\n", omittingEmptySubsequences: false).suffix(40).joined(separator: "\n")
-                message += "\n--- last lines of log ---\n\(tail)"
-            }
         }
         return message
     }

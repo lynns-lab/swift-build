@@ -34,8 +34,6 @@ struct BenchmarkRunner {
         var artifactDirectory: URL { directory.appending("artifacts") }
     }
 
-    private var benchmarkDirectory: URL { workDirectory.appending("benchmarks").appending(spec.name) }
-
     private func projectDirectory(_ side: Side) -> URL {
         spec.path.map { side.sourceDirectory.appending($0) } ?? side.sourceDirectory
     }
@@ -65,9 +63,9 @@ struct BenchmarkRunner {
     func run(into result: inout BenchmarkResult) async throws {
         print("==> Benchmark \(spec.name)" + (spec.description.map { ": \($0)" } ?? ""))
 
-        var sides = [Side(kind: .candidate, tools: tools, directory: benchmarkDirectory.appending("candidate"))]
+        var sides = [Side(kind: .candidate, tools: tools, directory: workDirectory.appending("candidate"))]
         if let baselineTools {
-            sides.append(Side(kind: .baseline, tools: baselineTools, directory: benchmarkDirectory.appending("baseline")))
+            sides.append(Side(kind: .baseline, tools: baselineTools, directory: workDirectory.appending("baseline")))
             result.baseline = Measurements()
         }
         let isComparison = sides.count > 1
