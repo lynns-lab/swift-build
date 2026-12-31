@@ -436,6 +436,11 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 }
                 results.checkNoDiagnostics()
             }
+            try localFS.write(device.join("SDKSettings.plist"), contents: "<broken>")
+            try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
+                results.checkError(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
+                results.checkNoDiagnostics()
+            }
         }
     }
 
@@ -470,6 +475,22 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                     results.checkNoDiagnostics()
                 }
             }
+
+            let root = tester.workspace.projects[0].sourceRoot
+            try localFS.createDirectory(root, recursive: true)
+            let current = root.join("CurrentSDK")
+            let relative = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": current.basename])
+            for version in ["27.1", "27.2"] {
+                let sdk = overrides.join("Simulator\(version).sdk")
+                try localFS.symlink(current, target: sdk)
+                try await tester.checkBuildDescription(relative, runDestination: .iOSSimulator) { results in
+                    results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                        task.checkCommandLineContains(sdk.str)
+                    }
+                    results.checkNoDiagnostics()
+                }
+                try localFS.move(current, to: root.join("Link\(version)"))
+            }
         }
     }
 
@@ -502,6 +523,10 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 results.checkNoDiagnostics()
                 #expect(results.buildDescriptionInfo.source == .new)
                 return results.buildDescription.signature
+            }
+            let other = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": tmp.join("Previous.sdk").str])
+            try await tester.checkBuildDescription(other, runDestination: .macOS) { results in
+                results.checkNoDiagnostics()
             }
             try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
                 #expect(results.buildDescriptionInfo.source == .onDiskCache)

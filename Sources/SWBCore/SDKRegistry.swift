@@ -581,7 +581,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     internal let hostOperatingSystem: OperatingSystem
 
     /// The type of the SDK registry.
-    private let type: SDKRegistryType
+    let type: SDKRegistryType
 
     /// The delegate.
     private let delegate: any SDKRegistryDelegate
@@ -855,7 +855,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
             do {
                 variants[name] = try SDKVariant(name: name, settings: variantSettingsData[name] ?? [:], supportedTargetDict: supportedTargetsData[name] ?? [:])
             } catch {
-                delegate.error("\(error) for SDK '\(displayName)'.")
+                delegate.error(path, "\(error) for SDK '\(displayName)'.")
                 return nil
             }
         }
@@ -977,7 +977,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
                         mappings[try Version(from)] = try Version(to.stringValue ?? "")
                     }
                     catch {
-                        delegate.warning("Unable to create version map for '\(key)' mapping '\(from)' to '\(to)' for SDK '\(displayName)'.")
+                        delegate.warning(path, "Unable to create version map for '\(key)' mapping '\(from)' to '\(to)' for SDK '\(displayName)'.")
                     }
                 }
 
@@ -991,7 +991,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         do {
             directoryMacros.append(try delegate.namespace.declareStringMacro("SDK_DIR_" + canonicalName.asLegalCIdentifier))
         } catch {
-            delegate.error("\(error)")
+            delegate.error(path, "\(error)")
             return nil
         }
         // This macro contains just the SDK's base name, as parsed from the canonical name.  Note that if the canonical name is not in the format <basename><version><\.?suffix> then this won't be added.
@@ -1002,7 +1002,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
             }
         }
         catch {
-            delegate.error("\(error)")
+            delegate.error(path, "\(error)")
             return nil
         }
 
@@ -1318,6 +1318,10 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     }
 
     public func lookup(nameOrPath key: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
+        try lookup(nameOrPath: key, basePath: basePath, activeRunDestination: activeRunDestination, lookupPath: lookup)
+    }
+
+    func lookup(nameOrPath key: String, basePath: Path, activeRunDestination: RunDestinationInfo?, lookupPath: (Path) -> SDK?) throws -> SDK? {
         #if !os(Windows)
         // TODO: Turn this validation back on once our path handling is cleaned up a bit more
         precondition(basePath.isAbsolute, "\(basePath.str) is not absolute")
@@ -1331,7 +1335,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // If the key looks like a path, always resolve it as such.
         let keyPath = Path(key)
         if !keyPath.dirname.isEmpty {
-            return self.lookup(keyPath.isAbsolute ? keyPath : basePath.join(key))
+            return lookupPath(keyPath.isAbsolute ? keyPath : basePath.join(key))
         }
 
         // Otherwise, attempt to resolve the SDK as a canonical name.
@@ -1340,7 +1344,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         }
 
         // Finally, if that failed, try as a relative path to the base directory.
-        return self.lookup(basePath.join(key))
+        return lookupPath(basePath.join(key))
     }
 
     private func sdksForActiveRunDestination(_ allSDKs: [SDK], _ activeRunDestination: RunDestinationInfo?) -> (sdksByActivePlatform: [SDK], ambiguous: Bool) {

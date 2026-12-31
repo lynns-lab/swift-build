@@ -14,6 +14,7 @@ public import SWBProtocol
 public import SWBUtil
 public import SWBMacro
 import Foundation
+import Synchronization
 
 /// Encapsulates the context relevant to the work needed to construct a build description for an incoming build request.
 ///
@@ -21,18 +22,38 @@ import Foundation
 public final class BuildRequestContext: Sendable {
     let workspaceContext: WorkspaceContext
     private let settingsCache: WorkspaceSettingsCache
-    package var sdkRegistry: WorkspaceContextSDKRegistry { settingsCache.sdkRegistry }
+    var sdkRegistry: WorkspaceContextSDKRegistry { settingsCache.sdkRegistry }
 
     public init(workspaceContext: WorkspaceContext) {
         self.workspaceContext = workspaceContext
         self.settingsCache = workspaceContext.settingsCache(validatingSDKs: true)
     }
 
+    private let sdkInputPaths = SWBMutex<Set<Path>>([])
+
+    private func recordSDKInputs(_ paths: Set<Path>) {
+        guard !paths.isEmpty else { return }
+        sdkInputPaths.withLock { $0.formUnion(paths) }
+    }
+
+    package var workspaceSDKInputs: [String]? {
+        sdkRegistry.inputSignatures(for: sdkInputPaths.withLock { $0 })
+    }
+
+    package var sdkDiagnostics: [Diagnostic] {
+        OrderedSet(settingsCache.sdkDiagnostics.diagnostics).elements.filter {
+            guard case .path(let path, _) = $0.location, sdkRegistry.isExternalInput(path) else { return true }
+            return sdkInputPaths.withLock { $0.contains(path) }
+        }
+    }
+
     private let filesSignatureCache = Registry<[Path], Lazy<FilesSignature>>()
 
     /// Gets the result of the property-binding pass of settings construction.
     func getCachedSettingsBoundProperties(_ parameters: BuildParameters, settingsContext: SettingsContext) -> SettingsBoundPropertiesResult {
-        settingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
+        let settings = settingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
+        recordSDKInputs(settings.sdkInputPaths)
+        return settings
     }
 
     /// Gets the file signature for the specified set of paths. This is cached for the lifetime of the build request.
@@ -109,7 +130,9 @@ public final class BuildRequestContext: Sendable {
 
     /// Get the cached settings for the given parameters, without considering the context of any project/target.
     package func getCachedSettings(_ parameters: BuildParameters, purpose: SettingsPurpose = .build) -> Settings {
-        settingsCache.getCachedSettings(parameters, buildRequestContext: self, purpose: purpose, filesSignature: filesSignature(for:))
+        let settings = settingsCache.getCachedSettings(parameters, buildRequestContext: self, purpose: purpose, filesSignature: filesSignature(for:))
+        recordSDKInputs(settings.sdkInputPaths)
+        return settings
     }
 
     /// Get the cached settings for the given parameters and project.
@@ -126,7 +149,9 @@ public final class BuildRequestContext: Sendable {
     ///
     /// - remark: This is private so that clients don't somehow call this with a project which doesn't match the target.  There are public methods covering this one.
     private func getCachedSettings(_ parameters: BuildParameters, project: Project, target: Target?, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs?, impartedBuildProperties: [ImpartedBuildProperties]?, artifactBundleInfo: [ArtifactBundleInfo]?, compilationCachingInfo: CompilationCachingInfo?) -> Settings {
-        settingsCache.getCachedSettings(parameters, project: project, target: target, purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, buildRequestContext: self, filesSignature: filesSignature(for:))
+        let settings = settingsCache.getCachedSettings(parameters, project: project, target: target, purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, buildRequestContext: self, filesSignature: filesSignature(for:))
+        recordSDKInputs(settings.sdkInputPaths)
+        return settings
     }
 
     @_spi(Testing) public func getCachedMacroConfigFile(_ path: Path, project: Project? = nil, context: MacroConfigLoadContext) -> MacroConfigInfo {

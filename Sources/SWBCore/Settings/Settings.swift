@@ -722,6 +722,7 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
 
     /// The list of files read to construct the settings.
     let inputPathsAffectingSettings: [Path]
+    let sdkInputPaths: Set<Path>
 
     /// The signature of the files used to construct the settings.
     public let inputPathsAffectingSettingsSignature: FilesSignature
@@ -873,6 +874,7 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
         self.exportedMacroNames = builder.exportedMacroNames
         self.exportedNativeMacroNames = builder.exportedNativeMacroNames
         self.inputPathsAffectingSettings = builder.inputPathsAffectingSettings.elements
+        self.sdkInputPaths = builder.sdkInputPaths
         self.inputPathsAffectingSettingsSignature = builder.inputPathsAffectingSettingsSignature
         self.signingSettings = builder.signingSettings
 
@@ -1225,6 +1227,7 @@ struct SettingsBoundPropertiesResult: Sendable {
     fileprivate let notes: OrderedSet<String>
     fileprivate let diagnostics: OrderedSet<Diagnostic>
 
+    let sdkInputPaths: Set<Path>
     let inputPaths: [Path]
     let inputPathsSignature: FilesSignature
 
@@ -1415,6 +1418,13 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
     ///
     /// This is an ordered set because each #included xcconfig file is only used once and the order of inclusion is significant.
     var inputPathsAffectingSettings = OrderedSet<Path>()
+    var sdkInputPaths = Set<Path>()
+
+    private func lookupSDK(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
+        try sdkRegistry.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination) {
+            sdkInputPaths.insert($0)
+        }
+    }
 
     /// The signature of the XCConfigs used by the receiver.
     var inputPathsAffectingSettingsSignature: FilesSignature { return inputPathsAffectingSettingsSignatureCache.getValue(self) }
@@ -1511,6 +1521,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         // FIXME: This is unfortunate, as it makes settings construction about twice as expensive as it otherwise could be. We should eventually try to devise a roadmap in which the binding can happen much more simply, so we don't need to do this.
         let binding = buildRequestContext.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext)
         let boundProperties = binding.boundProperties
+        sdkInputPaths.formUnion(binding.sdkInputPaths)
         self.errors.append(contentsOf: binding.errors)
         self.warnings.append(contentsOf: binding.warnings)
         self.notes.append(contentsOf: binding.notes)
@@ -1827,7 +1838,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         let (effectiveProjectConfig, effectiveTargetConfig) = effectiveConfigurations(parameters, settingsContext)
         let bindingBuilder = SettingsBuilder(workspaceContext, buildRequestContext, parameters, settingsContext, forBindingProperties: true)
         let boundProperties = bindingBuilder.computeBoundProperties(effectiveProjectConfig, effectiveTargetConfig)
-        return SettingsBoundPropertiesResult(boundProperties: boundProperties, errors: bindingBuilder.errors, warnings: bindingBuilder.warnings, notes: bindingBuilder.notes, diagnostics: bindingBuilder.diagnostics, inputPaths: bindingBuilder.inputPathsAffectingSettings.elements, inputPathsSignature: bindingBuilder.inputPathsAffectingSettingsSignature)
+        return SettingsBoundPropertiesResult(boundProperties: boundProperties, errors: bindingBuilder.errors, warnings: bindingBuilder.warnings, notes: bindingBuilder.notes, diagnostics: bindingBuilder.diagnostics, sdkInputPaths: bindingBuilder.sdkInputPaths, inputPaths: bindingBuilder.inputPathsAffectingSettings.elements, inputPathsSignature: bindingBuilder.inputPathsAffectingSettingsSignature)
     }
 
     private func computeBoundProperties(_ effectiveProjectConfig: BuildConfiguration?, _ effectiveTargetConfig: BuildConfiguration?) -> BoundProperties {
@@ -1856,7 +1867,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                     let sdkroot = createScope(effectiveTargetConfig, sdkToUse: nil).evaluate(BuiltinMacros.SDKROOT).str
                     // Automatic SDKs are resolved against the run destination below.
                     guard sdkroot != "auto" else { return nil }
-                    return try sdkRegistry.lookup(nameOrPath: sdkroot, basePath: $0.sourceRoot, activeRunDestination: parameters.activeRunDestination)
+                    return try lookupSDK(nameOrPath: sdkroot, basePath: $0.sourceRoot, activeRunDestination: parameters.activeRunDestination)
                 }
             } catch {
                 preOverrides.sdk = nil
@@ -1917,7 +1928,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
 
             do {
                 sdk = try project.map {
-                    try sdkRegistry.lookup(nameOrPath: sdkroot, basePath: $0.sourceRoot, activeRunDestination: parameters.activeRunDestination)
+                    try lookupSDK(nameOrPath: sdkroot, basePath: $0.sourceRoot, activeRunDestination: parameters.activeRunDestination)
                 } ?? nil
             } catch {
                 sdk = nil
@@ -2041,12 +2052,13 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             }
 
             // Look up the SDK from the workspace context's SDK registry.  Here we let the registry detect whether the string we're looking up is the name of the SDK, or the path to one.
-            if let sdk = try? sdkRegistry.lookup(nameOrPath: sparseSDKLookupStr, basePath: project.sourceRoot, activeRunDestination: parameters.activeRunDestination) {
+            if let sdk = try? lookupSDK(nameOrPath: sparseSDKLookupStr, basePath: project.sourceRoot, activeRunDestination: parameters.activeRunDestination) {
                 return sdk
             }
             else {
                 // If we didn't find an SDK, then we treat the lookup string as a path and look for it inside the project directory.
                 let lookupPath = project.sourceRoot.join(sparseSDKLookupStr)
+                sdkInputPaths.insert(lookupPath)
                 if let sdk = sdkRegistry.lookup(lookupPath) {
                     return sdk
                 }
@@ -2097,7 +2109,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
 
     private lazy var activeRunDestinationSDKPlatformName: String? = {
         guard let destination = parameters.activeRunDestination else { return nil }
-        return (try? sdkRegistry.lookup(nameOrPath: destination.sdk, basePath: Path.root, activeRunDestination: destination))?.platformName
+        return (try? lookupSDK(nameOrPath: destination.sdk, basePath: Path.root, activeRunDestination: destination))?.platformName
     }()
 
     /// Create a `MacroEvaluationScope` for evaluating with the current table contents.
@@ -3891,7 +3903,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         do {
             let scope = createScope(sdkToUse: nil)
             let sdkroot = scope.evaluate(BuiltinMacros.SDKROOT).str
-            let sdk = sdkroot == "auto" ? nil : try sdkRegistry.lookup(nameOrPath: sdkroot, basePath: project?.sourceRoot ?? Path.root, activeRunDestination: nil)
+            let sdk = sdkroot == "auto" ? nil : try lookupSDK(nameOrPath: sdkroot, basePath: project?.sourceRoot ?? Path.root, activeRunDestination: nil)
             if Settings.targetPlatformSpecializationEnabled(scope: scope) && sdk != nil {
                 return
             }
@@ -3908,7 +3920,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
 
         let destinationSDK: SDK
         do {
-            if let sdk = try sdkRegistry.lookup(nameOrPath: runDestination.sdk, basePath: project?.sourceRoot ?? Path.root, activeRunDestination: runDestination) {
+            if let sdk = try lookupSDK(nameOrPath: runDestination.sdk, basePath: project?.sourceRoot ?? Path.root, activeRunDestination: runDestination) {
                 destinationSDK = sdk
             } else {
                 self.errors.append("unable to resolve run destination SDK: '\(runDestination.sdk)'")
@@ -3950,7 +3962,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
 
         let scope = createScope(sdkToUse: nil)
         let sdkroot = scope.evaluate(BuiltinMacros.SDKROOT).str
-        guard sdkroot != "auto", let project, let targetSDK = try? sdkRegistry.lookup(nameOrPath: sdkroot, basePath: project.sourceRoot, activeRunDestination: parameters.activeRunDestination) else {
+        guard sdkroot != "auto", let project, let targetSDK = try? lookupSDK(nameOrPath: sdkroot, basePath: project.sourceRoot, activeRunDestination: parameters.activeRunDestination) else {
             return
         }
         let targetPlatform = core.platformRegistry.lookup(name: scope.evaluate(BuiltinMacros.PLATFORM_NAME))

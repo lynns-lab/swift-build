@@ -16,12 +16,16 @@ import SWBMacro
 final class WorkspaceSettingsCache: Sendable {
     unowned private let workspaceContext: WorkspaceContext
     let sdkRegistry: WorkspaceContextSDKRegistry
+    let sdkDiagnostics = DiagnosticsEngine()
     private let macroConfigFileLoader: MacroConfigFileLoader
 
-    init(workspaceContext: WorkspaceContext, sdkRegistry: WorkspaceContextSDKRegistry, macroConfigFileLoader: MacroConfigFileLoader) {
+    init(workspaceContext: WorkspaceContext, overridingSDKsDir: Path?) {
         self.workspaceContext = workspaceContext
-        self.sdkRegistry = sdkRegistry
-        self.macroConfigFileLoader = macroConfigFileLoader
+        self.macroConfigFileLoader = workspaceContext.macroConfigFileLoader
+
+        // The core's diagnostics engine is frozen after initialization.
+        let delegate = CoreRegistryDelegate(core: workspaceContext.core, diagnosticsEngine: .init(sdkDiagnostics))
+        self.sdkRegistry = WorkspaceContextSDKRegistry(coreSDKRegistry: workspaceContext.core.sdkRegistry, delegate: delegate, userNamespace: workspaceContext.workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
     }
 
     struct MacroConfigCacheKey: Equatable, Hashable {

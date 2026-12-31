@@ -186,7 +186,7 @@ fileprivate extension SWBUtil.UserDefaults {
 // - Supports only path lookup
 // - Discovers (and caches) new SDKs on demand
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
-    private let underlyingLookup: CascadingSDKRegistryLookup
+    private let registries: [SDKRegistry]
     private let pathInputs = Registry<Path, FilesSignature>()
     private let overridingSDKInputs: Set<FilesSignature>
 
@@ -212,47 +212,25 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         }
     }
 
-    /// SDK selection can depend on a different SDK from the one passed to the compiler.
-    /// Retain the first observation of each path, including missing SDKs and aliases.
-    private func recordLookup(_ path: Path) {
+    /// A later lookup can resolve a different SDK, e.g. after an installation finishes.
+    /// Keep the first signature for invalidation but only contribute inputs used by this request.
+    private func recordLookup(_ path: Path, recording: (Path) -> Void) {
         _ = pathInputs.getOrInsert(path) { Self.signature(at: path) }
+        recording(path)
     }
 
-    package var inputSignatures: [String]? {
-        let inputs = overridingSDKInputs.union(pathInputs.values)
+    func inputSignatures(for paths: Set<Path>) -> [String]? {
+        let inputs = overridingSDKInputs.union(paths.compactMap { pathInputs[$0] })
         return inputs.isEmpty ? nil : inputs.map(\.hexString).sorted()
     }
 
-    /// Allows lookup(...) to search multiple SDK registries in order.
-    private struct CascadingSDKRegistryLookup: SDKRegistryLookup, Sendable {
-        let registries: [any SDKRegistryLookup]
-
-        private func lookupInEach(f: (any SDKRegistryLookup) throws -> SDK?) rethrows -> SDK? {
-            for registry in registries {
-                if let result = try f(registry) {
-                    return result
-                }
-            }
-
-            return nil
-        }
-
-        public func lookup(_ name: String, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-            return try lookupInEach { try $0.lookup(name, activeRunDestination: activeRunDestination) }
-        }
-
-        public func lookup(_ path: Path) -> SDK? {
-            return lookupInEach { $0.lookup(path) }
-        }
-
-        public func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-            return try lookupInEach { try $0.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination) }
-        }
+    func isExternalInput(_ path: Path) -> Bool {
+        pathInputs[path] != nil
     }
 
     @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?) {
         self.overridingSDKInputs = Self.overridingSDKInputs(in: overridingSDKsDir)
-        var result: [any SDKRegistryLookup] = []
+        var result: [SDKRegistry] = []
 
         // 1. Overriding SDKs
         if let overridingSDKsDir {
@@ -268,23 +246,42 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         let registry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
         result.append(registry)
 
-        underlyingLookup = CascadingSDKRegistryLookup(registries: result)
+        registries = result
+    }
+
+    private func lookupInEach(_ lookup: (SDKRegistry) throws -> SDK?) rethrows -> SDK? {
+        for registry in registries {
+            if let sdk = try lookup(registry) {
+                return sdk
+            }
+        }
+        return nil
     }
 
     public func lookup(_ name: String, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-        return try underlyingLookup.lookup(name, activeRunDestination: activeRunDestination)
+        try lookupInEach { try $0.lookup(name, activeRunDestination: activeRunDestination) }
     }
 
     public func lookup(_ path: Path) -> SDK? {
-        recordLookup(path)
-        return underlyingLookup.lookup(path)
+        recordLookup(path, recording: { _ in })
+        return lookupInEach { $0.lookup(path) }
     }
 
     public func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-        if nameOrPath.hasSuffix(".sdk") || (nameOrPath != "/" && nameOrPath.utf8.contains(where: { Path.isUTF8PathSeparator($0) })) {
-            recordLookup(basePath.join(nameOrPath))
+        try lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination, recording: { _ in })
+    }
+
+    func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?, recording: (Path) -> Void) throws -> SDK? {
+        try lookupInEach { registry in
+            let sdk = try registry.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination) { path in
+                recordLookup(path, recording: recording)
+                return registry.lookup(path)
+            }
+            if let sdk, registry.type == .external {
+                recording(sdk.path)
+            }
+            return sdk
         }
-        return try underlyingLookup.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination)
     }
 }
 
@@ -350,8 +347,7 @@ public final class WorkspaceContext: Sendable {
             if let cache, !validatingSDKs || cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir) {
                 return cache
             }
-            let registry = WorkspaceContextSDKRegistry(coreSDKRegistry: core.sdkRegistry, delegate: core.registryDelegate, userNamespace: workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
-            let newCache = WorkspaceSettingsCache(workspaceContext: self, sdkRegistry: registry, macroConfigFileLoader: macroConfigFileLoader)
+            let newCache = WorkspaceSettingsCache(workspaceContext: self, overridingSDKsDir: overridingSDKsDir)
             cache = newCache
             return newCache
         }

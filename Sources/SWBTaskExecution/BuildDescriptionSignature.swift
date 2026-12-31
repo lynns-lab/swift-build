@@ -106,7 +106,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         // Hash the SDK metadata files directly, so in-place SDK edits — including version bumps and SDKs updated
         // independently of Xcode — force a fresh build description instead of reusing a stale one from disk.
         sdkInputsSignature = request.workspaceContext.core.sdkInputsSignature
-        workspaceSDKInputs = request.buildRequestContext.sdkRegistry.inputSignatures
+        workspaceSDKInputs = request.buildRequestContext.workspaceSDKInputs
     }
 }
 
