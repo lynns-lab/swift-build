@@ -87,8 +87,8 @@ public final class SWBBuildOperation: Sendable {
         //
         // Because the `handler` captures `self`, the build service's connection will maintain a strong reference to this build operation.
         // `channel` is closed when a `BuildOperationEnded` message is received, eliminating this reference and a potential retain cycle (rdar://84783647). Any communication which might continue after `BuildOperationEnded` is received (e.g. a cancellation response) must use a dedicated channel.
-        guard !session.terminated else {
-            throw SwiftBuildError.requestError(description: "The build service session has terminated.")
+        if let error = session.connection.terminationError {
+            throw error
         }
         let channel = session.connection.openMessageChannel { (channel, message) in
             self.handleMessage(continuation: continuation, channel: channel, message: message)
@@ -97,8 +97,6 @@ public final class SWBBuildOperation: Sendable {
         // Send an asynchronous message to add the build request.  This will cause it to start running at any point.
         let msg = try await session.connection.send(request: CreateBuildRequest(sessionHandle: session.uid, responseChannel: channel, request: request.messagePayloadRepresentation, onlyCreateBuildDescription: onlyCreateBuildDescription, retainBuildDescription: retainBuildDescription))
 
-        // At the moment, by setting this here we guarantee the client can never cause any communication with the SWBBuildOperation before the ID is set.
-        assert(state == .requested, "invalid state: \(state)")
         buildID = msg.id
     }
 
@@ -263,8 +261,8 @@ public final class SWBBuildOperation: Sendable {
         guard let session else {
             throw SwiftBuildError.requestError(description: "missing session reference")
         }
-        guard state == .requested else {
-            throw SwiftBuildError.requestError(description: "Can only start unstarted builds")
+        if state != .requested {
+            throw session.connection.terminationError ?? SwiftBuildError.requestError(description: "Can only start unstarted builds")
         }
 
         guard let buildID else {

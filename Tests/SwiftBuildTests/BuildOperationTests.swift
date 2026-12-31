@@ -1237,7 +1237,14 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                 }
             }
 
+            let pending = try await testSession.session.createBuildOperationForBuildDescriptionOnly(request: SWBBuildRequest(), delegate: TestBuildOperationDelegate(), retainBuildDescription: true)
             await testSession.service.terminate()
+            await pending.waitForCompletion()
+            await #expect(performing: {
+                try await pending.start()
+            }, throws: { error in
+                (error as? SwiftBuildError) == .requestError(description: "The Xcode build system has crashed. Build again to continue.")
+            })
 
             await #expect(performing: {
                 try await testSession.close()

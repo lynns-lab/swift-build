@@ -83,6 +83,10 @@ typealias swb_build_service_connection_message_handler_t = @Sendable (UInt64, SW
         return connectionTransport.state != .running
     }
 
+    var terminationError: SwiftBuildError? {
+        connectionTransport.state.terminationDescription.map { .requestError(description: $0) }
+    }
+
     /// Pipe for writing data to the stdin of the Swift Build service.
     private let stdinPipe: IOPipe
 
@@ -633,13 +637,17 @@ extension SWBBuildServiceVariant {
 
 extension SWBBuildServiceConnection.State {
     var terminationReplyData: SWBDispatchData? {
+        terminationDescription.map(SWBDispatchData.encodingIPCErrorStringUsingMsgPack)
+    }
+
+    var terminationDescription: String? {
         switch self {
         case .running:
             return nil
         case .exited:
-            return .encodingIPCErrorStringUsingMsgPack("The Xcode build system has terminated due to an error. Build again to continue.")
+            return "The Xcode build system has terminated due to an error. Build again to continue."
         case .crashed:
-            return .encodingIPCErrorStringUsingMsgPack("The Xcode build system has crashed. Build again to continue.")
+            return "The Xcode build system has crashed. Build again to continue."
         }
     }
 }
