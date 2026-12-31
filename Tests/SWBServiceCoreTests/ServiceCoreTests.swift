@@ -15,12 +15,6 @@ import SWBServiceCore
 import SWBUtil
 import Synchronization
 
-#if canImport(System)
-import System
-#else
-import SystemPackage
-#endif
-
 @Suite fileprivate struct ServiceCoreTests {
     @Test func basics() {
     }
@@ -37,9 +31,11 @@ import SystemPackage
 
     /// Shutdown can be requested concurrently from the connection's receive and send pumps (e.g. when the client exits); the shutdown work must only run once.
     @Test func shutdownRunsOnce() async throws {
-        let fd = try FileDescriptor.open(FilePath(Path.null.str), .readWrite)
+        let (input, writer) = try PipeIO.makePipe()
+        let (reader, output) = try PipeIO.makePipe()
         let pluginManager = await MutablePluginManager(pluginLoadingFilter: { _ in true })
-        let service = await CountingService(inputFD: fd, outputFD: fd, connectionMode: .inProcess, pluginManager: pluginManager)
+        let service = await CountingService(inputFD: input, outputFD: output, connectionMode: .inProcess, pluginManager: pluginManager)
+        service.resume()
 
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<64 {
@@ -50,9 +46,10 @@ import SystemPackage
         }
 
         service.shutdown(nil)
-        #expect(service.shutdownCount.withLock { $0 } == 1)
-
-        // The service's `run()` must complete now that shutdown was requested.
         try await service.run()
+        try PipeIO.close(writer)
+        #expect(try await PipeIO.read(from: reader, upTo: 1) == nil)
+        try PipeIO.close(reader)
+        #expect(service.shutdownCount.withLock { $0 } == 1)
     }
 }
