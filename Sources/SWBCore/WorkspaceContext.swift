@@ -186,65 +186,120 @@ fileprivate extension SWBUtil.UserDefaults {
 // - Supports only path lookup
 // - Discovers (and caches) new SDKs on demand
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
-    private var underlyingLookup: CascadingSDKRegistryLookup
+    private let registries: [SDKRegistry]
+    private let externalRegistry: SDKRegistry
+    private let pathInputs = Registry<Path, String>()
+    private let overridingDirectoryInputs: [String]
+    let overridingSDKInputs: [String]?
 
-    /// Allows lookup(...) to search multiple SDK registries in order.
-    private struct CascadingSDKRegistryLookup: SDKRegistryLookup, Sendable {
-        let registries: [any SDKRegistryLookup]
-
-        private func lookupInEach(f: (any SDKRegistryLookup) throws -> SDK?) rethrows -> SDK? {
-            for registry in registries {
-                if let result = try f(registry) {
-                    return result
-                }
-            }
-
-            return nil
+    private static func signature(at path: Path) -> String {
+        let inputs = SDK.inputSignaturePaths(at: path)
+        let hash = InsecureHashContext()
+        hash.add(string: FilesSignature(inputs).hexString)
+        // Permissions and symlink destinations can change without changing the files' timestamps.
+        for input in inputs {
+            hash.add(number: UInt8(FileManager.default.isReadableFile(atPath: input.str) ? 1 : 0))
         }
-
-        public func lookup(_ name: String, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-            return try lookupInEach { try $0.lookup(name, activeRunDestination: activeRunDestination) }
+        if let resolved = try? localFS.realpath(path) {
+            hash.add(string: resolved.str)
         }
+        return hash.signature.asString
+    }
 
-        public func lookup(_ path: Path) -> SDK? {
-            return lookupInEach { $0.lookup(path) }
-        }
-
-        public func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-            return try lookupInEach { try $0.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination) }
+    // Overriding SDKs can affect settings for another platform through
+    // CORRESPONDING_DEVICE_SDK_DIR and CORRESPONDING_SIMULATOR_SDK_DIR.
+    fileprivate func isCurrent(overridingSDKsDir: Path?, externalSDKPaths: [Path]) -> Bool {
+        let candidates = overridingSDKsDir.map(SDKRegistry.Directory.init)?.candidates ?? []
+        guard registries.allSatisfy({ $0.canReuse(externalSDKPaths: externalSDKPaths) }),
+              overridingDirectoryInputs == candidates.map(Self.signature(at:)),
+              externalSDKPaths.allSatisfy({ pathInputs[$0] != nil }) else { return false }
+        return pathInputs.keys.allSatisfy {
+            Self.signature(at: $0) == pathInputs[$0]
         }
     }
 
-    @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?) {
-        var result: [any SDKRegistryLookup] = []
+    /// A later lookup can resolve a different SDK, e.g. after an installation finishes.
+    /// Keep the first signature for invalidation but only contribute inputs used by this request.
+    private func recordLookup(_ path: Path, recording: (Path) -> Void) {
+        _ = pathInputs.getOrInsert(path) { Self.signature(at: path) }
+        recording(path)
+    }
+
+    func inputSignatures(for paths: Set<Path>) -> [String] {
+        paths.compactMap { pathInputs[$0] }.sorted()
+    }
+
+    @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
+        var result: [SDKRegistry] = []
 
         // 1. Overriding SDKs
         if let overridingSDKsDir {
-            let registry = SDKRegistry(delegate: delegate, searchPaths: [(overridingSDKsDir, nil)], type: .overriding, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
+            let directory = SDKRegistry.Directory(overridingSDKsDir)
+            overridingDirectoryInputs = directory.candidates.map(Self.signature(at:))
+            let registry = SDKRegistry(delegate: delegate, directories: [(directory, nil)], type: .overriding, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
             registry.loadExtendedInfo(delegate.namespace)
+            // A transient read failure can change which SDKs were loaded without changing their file attributes.
+            let loaded = registry.allSDKs.map { $0.path.str }.sorted()
+            overridingSDKInputs = overridingDirectoryInputs.isEmpty ? nil : overridingDirectoryInputs + loaded
             result.append(registry)
+        } else {
+            overridingDirectoryInputs = []
+            overridingSDKInputs = nil
         }
 
         // 2. Builtin SDKs
         result.append(coreSDKRegistry)
 
         // 3. Discovered external SDKs.  This is the only registry which is allowed to add new SDKs (by path) after it's created.
-        let registry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
-        result.append(registry)
+        externalRegistry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem, didRegisterExternalSDK: didRegisterExternalSDK)
+        result.append(externalRegistry)
 
-        underlyingLookup = CascadingSDKRegistryLookup(registries: result)
+        registries = result
+    }
+
+    private func lookupInEach(_ lookup: (SDKRegistry) throws -> SDK?) rethrows -> SDK? {
+        for registry in registries {
+            if let sdk = try lookup(registry) {
+                return sdk
+            }
+        }
+        return nil
     }
 
     public func lookup(_ name: String, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-        return try underlyingLookup.lookup(name, activeRunDestination: activeRunDestination)
+        try lookup(name, activeRunDestination: activeRunDestination, recording: { _ in })
+    }
+
+    func lookup(_ name: String, activeRunDestination: RunDestinationInfo?, recording: (Path) -> Void) throws -> SDK? {
+        try lookupInEach { registry in
+            let sdk = try registry.lookup(name, activeRunDestination: activeRunDestination)
+            if let sdk, registry === externalRegistry {
+                recording(sdk.path)
+            }
+            return sdk
+        }
     }
 
     public func lookup(_ path: Path) -> SDK? {
-        return underlyingLookup.lookup(path)
+        recordLookup(path, recording: { _ in })
+        return lookupInEach { $0.lookup(path) }
     }
 
     public func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-        return try underlyingLookup.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination)
+        try lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination, recording: { _ in })
+    }
+
+    func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?, recording: (Path) -> Void) throws -> SDK? {
+        try lookupInEach { registry in
+            let sdk = try registry.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination) { path in
+                recordLookup(path, recording: recording)
+                return registry.lookup(path)
+            }
+            if let sdk, registry === externalRegistry {
+                recording(sdk.path)
+            }
+            return sdk
+        }
     }
 }
 
@@ -296,12 +351,37 @@ public final class WorkspaceContext: Sendable {
 
     /// Helper object for cached workspace specific settings.
     private let _workspaceSettings: UnsafeDelayedInitializationSendableWrapper<WorkspaceSettings>
-    private let _workspaceSettingsCache: UnsafeDelayedInitializationSendableWrapper<WorkspaceSettingsCache>
+    private let _workspaceSettingsCache = SWBMutex<WorkspaceSettingsCache?>(nil)
+    private let externalSDKPaths = SWBMutex<OrderedSet<Path>>([])
+
+    func didRegisterExternalSDK(_ path: Path) {
+        _ = externalSDKPaths.withLock { $0.append(path) }
+    }
+
     internal var workspaceSettings: WorkspaceSettings {
         _workspaceSettings.value
     }
     internal var workspaceSettingsCache: WorkspaceSettingsCache {
-        _workspaceSettingsCache.value
+        settingsCache(validatingSDKs: false)
+    }
+
+    /// Settings and bound properties retain SDK objects. Replace them together between requests.
+    func settingsCache(validatingSDKs: Bool) -> WorkspaceSettingsCache {
+        _workspaceSettingsCache.withLock { cache in
+            if let cache, !validatingSDKs { return cache }
+            // A concurrent request can discover an SDK even after its registry was replaced.
+            // Keep registration order across requests, including temporary removals.
+            let paths = externalSDKPaths.withLock { $0.elements }
+            if let cache, cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir, externalSDKPaths: paths) {
+                return cache
+            }
+            let newCache = WorkspaceSettingsCache(workspaceContext: self, overridingSDKsDir: overridingSDKsDir)
+            for path in paths {
+                _ = newCache.sdkRegistry.lookup(path)
+            }
+            cache = newCache
+            return newCache
+        }
     }
 
     internal let macroConfigFileLoader: MacroConfigFileLoader
@@ -314,12 +394,11 @@ public final class WorkspaceContext: Sendable {
     public let discoveredCommandLineToolSpecInfoCache: DiscoveredCommandLineToolSpecInfoCache
 
     public var sdkRegistry: WorkspaceContextSDKRegistry {
-        return sdkRegistryCache.getValue(self)
+        settingsCache(validatingSDKs: true).sdkRegistry
     }
-    private let sdkRegistryCache = LazyCache { (workspaceContext: WorkspaceContext) -> WorkspaceContextSDKRegistry in
-        let overridingSDKsDir: Path? = workspaceContext.userInfo?.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"].flatMap{Path($0)}
 
-        return WorkspaceContextSDKRegistry(coreSDKRegistry: workspaceContext.core.sdkRegistry, delegate: workspaceContext.core.registryDelegate, userNamespace: workspaceContext.workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
+    private var overridingSDKsDir: Path? {
+        userInfo?.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"].map { Path($0) }
     }
 
     public init(core: Core, workspace: Workspace, fs: any FSProxy = localFS, processExecutionCache: ProcessExecutionCache) {
@@ -334,10 +413,8 @@ public final class WorkspaceContext: Sendable {
         self._systemInfo = .init(nil)
         self._userPreferences = .init(.default)
         self._workspaceSettings = .init()
-        self._workspaceSettingsCache = .init()
 
         self._workspaceSettings.initialize(to: WorkspaceSettings(self))
-        self._workspaceSettingsCache.initialize(to: WorkspaceSettingsCache(workspaceContext: self, macroConfigFileLoader: macroConfigFileLoader))
     }
 
     /// Get the cached header index info.

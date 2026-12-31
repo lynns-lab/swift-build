@@ -13,6 +13,8 @@
 public import SWBUtil
 public import SWBProtocol
 import SWBLibc
+import Synchronization
+import class Foundation.FileManager
 import class Foundation.ProcessInfo
 public import SWBMacro
 
@@ -104,6 +106,10 @@ public final class SDK: Sendable {
     ///
     /// Hashing these with `FilesSignature` detects an SDK updated in place, where its path doesn't change. Only these files are returned, never the SDK bundle root, because `FilesSignature` recursively traverses any directory it is given and would walk every header in the SDK.
     public var inputSignaturePaths: [Path] {
+        Self.inputSignaturePaths(at: path)
+    }
+
+    static func inputSignaturePaths(at path: Path) -> [Path] {
         [
             path.join("SDKSettings.plist"),
             path.join("SDKSettings.json"),
@@ -585,6 +591,14 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
 
+    private struct Registrations {
+        var loaded = OrderedSet<Path>()
+        var failed = Set<Path>()
+        var readFailures = Set<Path>()
+    }
+    private let registrations = SWBMutex(Registrations())
+    private let didRegisterExternalSDK: @Sendable (Path) -> Void
+
     /// The map of SDKs by alias.
     private let sdksByAlias = Registry<String, [SDK]>()
 
@@ -609,23 +623,53 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         return try? self.lookup("macosx", activeRunDestination: nil)
     }
 
-    @_spi(Testing) public init(delegate: any SDKRegistryDelegate, searchPaths: [(Path, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem) {
+    struct Directory {
+        let path: Path
+        let candidates: [Path]
+
+        init(_ path: Path) {
+            self.path = path
+            let contents = (try? localFS.listdir(path)) ?? []
+            self.candidates = contents.filter { $0.hasSuffix(".sdk") }.sorted().map { path.join($0) }
+        }
+    }
+
+    @_spi(Testing) public convenience init(delegate: any SDKRegistryDelegate, searchPaths: [(Path, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
+        self.init(delegate: delegate, directories: searchPaths.map { (Directory($0.0), $0.1) }, type: type, hostOperatingSystem: hostOperatingSystem, didRegisterExternalSDK: didRegisterExternalSDK)
+    }
+
+    init(delegate: any SDKRegistryDelegate, directories: [(Directory, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
+        self.didRegisterExternalSDK = didRegisterExternalSDK
         self.delegate = delegate
         self.type = type
         self.hostOperatingSystem = hostOperatingSystem
 
         extensions = delegate.pluginManager.extensions(of: SDKRegistryExtensionPoint.self)
 
-        for (path, platform) in searchPaths {
-            registerSDKsInDirectory(path, platform)
+        for (directory, platform) in directories {
+            registerSDKsInDirectory(directory, platform)
+        }
+    }
+
+    func canReuse(externalSDKPaths: [Path]) -> Bool {
+        guard type != .builtin else { return true }
+        return registrations.withLock { state in
+            // A permission change is already covered by the workspace signature.
+            // Retry unexpected I/O errors even when the file attributes have not changed.
+            guard !state.readFailures.contains(where: { FileManager.default.isReadableFile(atPath: $0.str) }) else { return false }
+            // Concurrent registries can discover the same paths in different orders.
+            // Preserve workspace priority among the installations still available.
+            return state.loaded.isEmpty || externalSDKPaths.filter { state.loaded.contains($0) }.elementsEqual(state.loaded)
         }
     }
 
     /// Register all the SDKs in the given directory.
-    private func registerSDKsInDirectory(_ path: Path, _ platform: Platform?) {
-        guard let pathResolved = try? localFS.realpath(path) else { return }
-        guard let contents = try? localFS.listdir(path) else { return }
-        guard let sdkPaths: [(sdkPath: Path, sdkPathResolved: Path)] = try? (contents.filter { $0.hasSuffix(".sdk") }.sorted(by: <).map { path.join($0) }.map{ ($0, try localFS.realpath($0)) }) else { return }
+    private func registerSDKsInDirectory(_ directory: Directory, _ platform: Platform?) {
+        guard let pathResolved = try? localFS.realpath(directory.path) else { return }
+        let sdkPaths: [(sdkPath: Path, sdkPathResolved: Path)] = directory.candidates.compactMap { sdkPath in
+            guard let resolved = try? localFS.realpath(sdkPath) else { return nil }
+            return (sdkPath, resolved)
+        }
 
         // If you have SDKs A and L in the same directory, where L is a symlink to A, we'll ignore A and register L.
         let sdkNamesTargetedByLinks = Set(sdkPaths.compactMap { (sdkPath, sdkPathResolved) -> String? in
@@ -637,7 +681,9 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         for (sdkPath, sdkPathResolved) in sdkPaths {
             guard !sdkNamesTargetedByLinks.contains(sdkPath.basename) else { continue }
             guard sdksByPath[sdkPathResolved] == nil else { continue }
-            registerSDK(sdkPath, sdkPathResolved, platform)
+            registerSDK(sdkPath, sdkPathResolved, platform) { metadata in
+                _ = registrations.withLock { $0.readFailures.insert(metadata) }
+            }
         }
     }
 
@@ -652,7 +698,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// - parameter pathResolved: The resolved (normalized) path to the SDK directory.
     /// - parameter platform: The platform in which to register the SDK, if any.
     /// - parameter namespace: When non-nil, runs `loadExtendedInfo` before publishing the SDK, closing the publish-before-load window for concurrent lookups. Pass on on-demand registration paths e.g. `lookup(_: Path)`, `synthesizedSDK(...)`; omit during the Core-init directory scan. Returns nil on parse failure.
-    @discardableResult private func registerSDK(_ path: Path, _ pathResolved: Path, _ platform: Platform?, _ namespace: MacroNamespace? = nil) -> SDK? {
+    @discardableResult private func registerSDK(_ path: Path, _ pathResolved: Path, _ platform: Platform?, _ namespace: MacroNamespace? = nil, onReadFailure: (Path) -> Void) -> SDK? {
         // Clients are responsible for checking this
         assert(sdksByPath[pathResolved] == nil)
 
@@ -661,11 +707,15 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // We silently ignore missing SDKSettings.plist
         guard localFS.exists(sdkSettingsPath) else { return nil }
 
-        var data: PropertyListItem
+        let data: PropertyListItem
         do {
-            data = try PropertyList.fromPath(sdkSettingsPath, fs: localFS)
-        } catch {
+            data = try PropertyList.fromBytes(localFS.read(sdkSettingsPath).bytes)
+        } catch let error as PropertyListConversionError {
             delegate.error(path, "unable to load SDK: '\(sdkSettingsPath.basename)' was malformed: \(error)")
+            return nil
+        } catch {
+            onReadFailure(sdkSettingsPath)
+            delegate.error(path, "unable to read SDK: '\(sdkSettingsPath.basename)': \(error)")
             return nil
         }
 
@@ -846,7 +896,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
             do {
                 variants[name] = try SDKVariant(name: name, settings: variantSettingsData[name] ?? [:], supportedTargetDict: supportedTargetsData[name] ?? [:])
             } catch {
-                delegate.error("\(error) for SDK '\(displayName)'.")
+                delegate.error(path, "\(error) for SDK '\(displayName)'.")
                 return nil
             }
         }
@@ -968,7 +1018,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
                         mappings[try Version(from)] = try Version(to.stringValue ?? "")
                     }
                     catch {
-                        delegate.warning("Unable to create version map for '\(key)' mapping '\(from)' to '\(to)' for SDK '\(displayName)'.")
+                        delegate.warning(path, "Unable to create version map for '\(key)' mapping '\(from)' to '\(to)' for SDK '\(displayName)'.")
                     }
                 }
 
@@ -982,7 +1032,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         do {
             directoryMacros.append(try delegate.namespace.declareStringMacro("SDK_DIR_" + canonicalName.asLegalCIdentifier))
         } catch {
-            delegate.error("\(error)")
+            delegate.error(path, "\(error)")
             return nil
         }
         // This macro contains just the SDK's base name, as parsed from the canonical name.  Note that if the canonical name is not in the format <basename><version><\.?suffix> then this won't be added.
@@ -993,7 +1043,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
             }
         }
         catch {
-            delegate.error("\(error)")
+            delegate.error(path, "\(error)")
             return nil
         }
 
@@ -1011,14 +1061,17 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         }
 
         if let duplicate = sdksByCanonicalName[canonicalName] {
-            delegate.error(path, "SDK '\(canonicalName)' already registered from \(duplicate.path.str)")
-            return nil
-        }
-
-        sdksByCanonicalName[canonicalName] = sdk
-
-        for alias in sdk.aliases {
-            self.sdksByAlias[alias] = (self.sdksByAlias[alias] ?? []) + [sdk]
+            // Different projects may select separate installations by path. Keep the
+            // original name lookup intact and register the other installation by path.
+            guard type == .external else {
+                delegate.error(path, "SDK '\(canonicalName)' already registered from \(duplicate.path.str)")
+                return nil
+            }
+        } else {
+            sdksByCanonicalName[canonicalName] = sdk
+            for alias in sdk.aliases {
+                self.sdksByAlias[alias] = (self.sdksByAlias[alias] ?? []) + [sdk]
+            }
         }
 
         sdksByPath[path] = sdk
@@ -1169,8 +1222,20 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // We're strict and require it have a .sdk suffix.
         guard path.fileSuffix == ".sdk" else { return nil }
 
-        // Load the SDK.  We don't associate it with a platform.
-        return registerSDK(path, pathResolved, nil, delegate.namespace)
+        // The name, alias and path registries must agree when targets discover an SDK concurrently.
+        return registrations.withLock { state in
+            if let sdk = sdksByPath[pathResolved] { return sdk }
+            // A failed parse is valid only for this snapshot. Only successful discoveries
+            // establish the order of name lookup across requests.
+            guard !state.failed.contains(path) else { return nil }
+            guard let sdk = registerSDK(path, pathResolved, nil, delegate.namespace, onReadFailure: { state.readFailures.insert($0) }) else {
+                state.failed.insert(path)
+                return nil
+            }
+            state.loaded.append(path)
+            didRegisterExternalSDK(path)
+            return sdk
+        }
     }
 
     @discardableResult public func synthesizedSDK(platform: Platform, sdkManifestPath: Path, triple versionedTriple: LLVMTriple, additionalContext: SwiftSDKAdditionalContext?, deploymentTargetSettingName: String?) throws -> SDK? {
@@ -1309,6 +1374,10 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     }
 
     public func lookup(nameOrPath key: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
+        try lookup(nameOrPath: key, basePath: basePath, activeRunDestination: activeRunDestination, lookupPath: lookup)
+    }
+
+    func lookup(nameOrPath key: String, basePath: Path, activeRunDestination: RunDestinationInfo?, lookupPath: (Path) -> SDK?) throws -> SDK? {
         #if !os(Windows)
         // TODO: Turn this validation back on once our path handling is cleaned up a bit more
         precondition(basePath.isAbsolute, "\(basePath.str) is not absolute")
@@ -1322,7 +1391,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // If the key looks like a path, always resolve it as such.
         let keyPath = Path(key)
         if !keyPath.dirname.isEmpty {
-            return self.lookup(keyPath.isAbsolute ? keyPath : basePath.join(key))
+            return lookupPath(keyPath.isAbsolute ? keyPath : basePath.join(key))
         }
 
         // Otherwise, attempt to resolve the SDK as a canonical name.
@@ -1331,7 +1400,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         }
 
         // Finally, if that failed, try as a relative path to the base directory.
-        return self.lookup(basePath.join(key))
+        return lookupPath(basePath.join(key))
     }
 
     private func sdksForActiveRunDestination(_ allSDKs: [SDK], _ activeRunDestination: RunDestinationInfo?) -> (sdksByActivePlatform: [SDK], ambiguous: Bool) {

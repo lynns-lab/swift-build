@@ -309,7 +309,7 @@ public final class Core: Sendable {
             return toolchainPaths
         }()
 
-        _registryDelegate.initialize(to: CoreRegistryDelegate(core: self))
+        _registryDelegate.initialize(to: CoreRegistryDelegate(core: self, diagnosticsEngine: delegate.diagnosticsEngine))
     }
 
     /// The shared core settings object.
@@ -831,9 +831,7 @@ extension Core {
 struct CoreRegistryDelegate : PlatformRegistryDelegate, SDKRegistryDelegate, SpecRegistryDelegate, ToolchainRegistryDelegate, SpecRegistryProvider, Sendable {
     unowned let core: Core
 
-    var diagnosticsEngine: DiagnosticProducingDelegateProtocolPrivate<DiagnosticsEngine> {
-        return core.delegate.diagnosticsEngine
-    }
+    let diagnosticsEngine: DiagnosticProducingDelegateProtocolPrivate<DiagnosticsEngine>
 
     var specRegistry: SpecRegistry {
         return core.specRegistry

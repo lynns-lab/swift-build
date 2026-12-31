@@ -16,6 +16,7 @@ import SWBUtil
 import SWBCore
 import SWBTestSupport
 import SwiftBuildTestSupport
+import SWBTaskConstruction
 import SWBTaskExecution
 
 /// Tests for how the build operation interacts with the build description objects.
@@ -407,6 +408,270 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
             reloading.userPreferences = reloading.userPreferences.with(enableBuildSystemCaching: false)
             try await reloading.checkNullBuild(runDestination: .macOS, persistent: true) { results in
                 #expect(results.buildDescriptionInfo.source == .onDiskCache)
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.iOS, "iphonesimulator"))
+    func overridingDeviceSDKInvalidatesSimulatorBuildDescription() async throws {
+        try await withTemporaryDirectory { tmp in
+            let core = try await getCore()
+            let overrides = tmp.join("Overrides")
+            let device = overrides.join("iPhoneOS.sdk")
+            let tester = try await BuildOperationTester(core, getTestWorkspace(in: tmp), simulated: false)
+            tester.userInfo.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"] = overrides.str
+            let parameters = BuildParameters(configuration: "Debug", overrides: [
+                "SDKROOT": "iphonesimulator",
+                "OTHER_SWIFT_FLAGS": "-I$(CORRESPONDING_DEVICE_SDK_DIR)",
+            ])
+            try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
+                results.checkNoDiagnostics()
+            }
+            let pendingRequest = BuildRequestContext(workspaceContext: tester.workspaceContext)
+            try localFS.createDirectory(device, recursive: true)
+            try localFS.copy(core.loadSDK(.iOS).path.join("SDKSettings.plist"), to: device.join("SDKSettings.plist"))
+            let deviceParameters = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": "iphoneos"])
+            #expect(pendingRequest.getCachedSettings(deviceParameters, target: tester.workspace.projects[0].targets[0]).sdk?.path == device)
+            try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
+                #expect(results.buildDescriptionInfo.source == .new)
+                results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                    task.checkCommandLineContains("-I\(device.str)")
+                }
+                results.checkNoDiagnostics()
+            }
+            try localFS.write(device.join("SDKSettings.plist"), contents: "<broken>")
+            let byPath = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": device.str])
+            _ = BuildRequestContext(workspaceContext: tester.workspaceContext).getCachedSettings(byPath, target: tester.workspace.projects[0].targets[0])
+            try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
+                results.checkError(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
+                results.checkNoDiagnostics()
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.iOS, "iphonesimulator"))
+    func deviceSDKVersionSelectsSimulatorSDK() async throws {
+        try await withTemporaryDirectory { tmp in
+            let core = try await getCore()
+            let device = tmp.join("Device.sdk")
+            let overrides = tmp.join("Overrides")
+            let simulator = try #require(core.sdkRegistry.lookup("iphonesimulator"))
+            var metadata = try #require(PropertyList.fromPath(simulator.path.join("SDKSettings.plist"), fs: localFS).dictValue)
+            for version in ["27.1", "27.2"] {
+                metadata["CanonicalName"] = .plString("iphonesimulator\(version)")
+                metadata["Version"] = .plString(version)
+                try await writeSDK(name: "Simulator\(version).sdk", parentDir: overrides, settings: metadata)
+            }
+            let tester = try await BuildOperationTester(core, getTestWorkspace(in: tmp), simulated: false)
+            tester.userInfo.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"] = overrides.str
+            let parameters = BuildParameters(configuration: "Debug", overrides: [
+                "SDKROOT": device.str,
+                "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+            ])
+            var deviceMetadata = try #require(PropertyList.fromPath(core.loadSDK(.iOS).path.join("SDKSettings.plist"), fs: localFS).dictValue)
+            for version in ["27.1", "27.2"] {
+                deviceMetadata["Version"] = .plString(version)
+                try await writeSDK(name: device.basename, parentDir: tmp, settings: deviceMetadata)
+                try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
+                    #expect(results.buildDescriptionInfo.source == .new)
+                    results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                        task.checkCommandLineContains(overrides.join("Simulator\(version).sdk").str)
+                    }
+                    results.checkNoDiagnostics()
+                }
+            }
+
+            let root = tester.workspace.projects[0].sourceRoot
+            try localFS.createDirectory(root, recursive: true)
+            let current = root.join("CurrentSDK")
+            let relative = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": current.basename])
+            for version in ["27.1", "27.2"] {
+                let sdk = overrides.join("Simulator\(version).sdk")
+                try localFS.symlink(current, target: sdk)
+                try await tester.checkBuildDescription(relative, runDestination: .iOSSimulator) { results in
+                    results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                        task.checkCommandLineContains(sdk.str)
+                    }
+                    results.checkNoDiagnostics()
+                }
+                try localFS.move(current, to: root.join("Link\(version)"))
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func externalSDKDiagnosticsFollowSelectedTargets() async throws {
+        try await withTemporaryDirectory { tmp in
+            let sdk = tmp.join("Broken.sdk")
+            try localFS.createDirectory(sdk)
+            try localFS.write(sdk.join("SDKSettings.plist"), contents: "<broken>")
+            let overridden = tmp.join("Overridden.sdk")
+            try localFS.copy(sdk, to: overridden)
+            let project = TestProject("Project", groupTree: TestGroup("Sources"), buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)"]),
+            ], targets: [
+                TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["SDKROOT": overridden.str, "OTHER_LDFLAGS": "-framework Foundation", "CODE_SIGNING_ALLOWED": "NO"]),
+                ]),
+                TestStandardTarget("Candidate", type: .staticLibrary, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
+                ], productReferenceName: "lib$(PRODUCT_NAME).a"),
+                TestStandardTarget("AlsoUsesSDK", type: .staticLibrary, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
+                ], dependencies: ["Candidate"]),
+            ])
+            let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
+            let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS, commandLineOverrides: ["SDKROOT": "macosx"])
+            func request(_ target: Target) -> BuildRequest {
+                BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: target)], continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            }
+            let targets = tester.workspace.projects[0].targets
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
+                results.checkNoDiagnostics()
+            }
+            try localFS.write(overridden.join("SDKSettings.json"), contents: "{}")
+            try localFS.write(sdk.join("SDKSettings.json"), contents: "{}")
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
+                #expect(results.buildDescriptionInfo.source != .new)
+                results.checkNoDiagnostics()
+            }
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[1])) { results in
+                results.checkWarning(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
+                results.checkNoDiagnostics()
+            }
+            try await localFS.writePlist(sdk.join("SDKSettings.plist"), .plDict([
+                "CanonicalName": "example1.0",
+                "IsBaseSDK": "NO",
+                "DefaultProperties": .plDict(["MACOSX_DEPLOYMENT_TARGET": "13.0"]),
+            ]))
+            #expect(tester.workspaceContext.sdkRegistry.lookup(sdk)?.canonicalName == "example1.0")
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[2])) { results in
+                results.checkWarning(.contains("setting 'MACOSX_DEPLOYMENT_TARGET' is not allowed in sparse SDK"))
+                results.checkNoDiagnostics()
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func namedSDKSelectionAffectsBuildDescription() async throws {
+        try await withTemporaryDirectory { tmp in
+            let core = try await getCore()
+            let first = tmp.join("First.sdk")
+            let second = tmp.join("Second.sdk")
+            for path in [first, second] {
+                try await writeSDK(name: path.basename, parentDir: tmp, settings: ["CanonicalName": "example1.0", "IsBaseSDK": "NO"])
+            }
+            func library(_ name: String, sdk: String, dependencies: [TestTargetDependency] = []) -> TestStandardTarget {
+                TestStandardTarget(name, type: .staticLibrary, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)", "ADDITIONAL_SDKS": sdk]),
+                ], dependencies: dependencies)
+            }
+            let project = TestProject("Project", groupTree: TestGroup("Sources"), targets: [
+                library("Named", sdk: "example1.0", dependencies: ["First", "Second"]),
+                library("First", sdk: first.str),
+                library("Second", sdk: second.str),
+            ])
+            let tester = try await BuildOperationTester(core, TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
+            for path in [first, second] {
+                let context = WorkspaceContext(core: core, workspace: tester.workspace, processExecutionCache: .sharedForTesting)
+                context.updateUserInfo(tester.userInfo)
+                context.updateSystemInfo(tester.systemInfo)
+                let broken = tmp.join("Broken-\(path.basename)")
+                try localFS.createDirectory(broken)
+                try localFS.write(broken.join("SDKSettings.plist"), contents: "<broken>")
+                let previous = context.sdkRegistry
+                #expect(previous.lookup(broken) == nil)
+                #expect(previous.lookup(path)?.path == path)
+                let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS)
+                let settings = BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0])
+                #expect(settings.sparseSDKs.map(\.path) == [path])
+                try await tester.checkBuildDescription(parameters, runDestination: .macOS, workspaceContext: context) { results in
+                    #expect(results.buildDescriptionInfo.source == .new)
+                    results.checkNoDiagnostics()
+                }
+                let unrelated = tmp.join("Unrelated-\(path.basename)")
+                try await writeSDK(name: unrelated.basename, parentDir: tmp, settings: ["CanonicalName": "unrelated1.0"])
+                #expect(context.sdkRegistry.lookup(unrelated) != nil)
+                try localFS.write(unrelated.join("SDKSettings.json"), contents: "{}")
+                try await localFS.writePlist(broken.join("SDKSettings.plist"), ["CanonicalName": "example1.0", "IsBaseSDK": "NO"])
+                func selectedPaths() -> [Path] {
+                    BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0]).sparseSDKs.map(\.path)
+                }
+                #expect(selectedPaths() == [path])
+                let late = tmp.join("Late-\(path.basename)")
+                try await writeSDK(name: late.basename, parentDir: tmp, settings: ["CanonicalName": "late1.0"])
+                let other = tmp.join("Other-\(path.basename)")
+                try await writeSDK(name: other.basename, parentDir: tmp, settings: ["CanonicalName": "late1.0"])
+                let current = context.sdkRegistry
+                #expect(previous.lookup(late) != nil)
+                #expect(current.lookup(other)?.path == other)
+                #expect(current.lookup(late)?.path == late)
+                #expect(context.sdkRegistry.lookup("late1.0")?.path == late)
+                let moved = tmp.join("Removed")
+                try localFS.move(path, to: moved)
+                #expect(selectedPaths() == [path == first ? second : first])
+                try localFS.move(moved, to: path)
+                #expect(selectedPaths() == [path])
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func externalSDKChangeInvalidatesOnDiskBuildDescription() async throws {
+        try await withTemporaryDirectory { tmp in
+            let core = try await getCore()
+            let installed = core.loadSDK(.macOS).path
+            let sdk = tmp.join("External.sdk")
+            try localFS.createDirectory(sdk)
+            for name in ["SDKSettings.plist", "SDKSettings.json"] {
+                try localFS.copy(installed.join(name), to: sdk.join(name))
+            }
+            for name in ["System", "usr"] {
+                try localFS.symlink(sdk.join(name), target: installed.join(name))
+            }
+            let tester = try await BuildOperationTester(core, getTestWorkspace(in: tmp), simulated: false, buildDescriptionMaxCacheSize: (inMemory: 0, onDisk: 2))
+            let link = tmp.join("Current.sdk")
+            try localFS.symlink(link, target: installed)
+            let parameters = BuildParameters(configuration: "Debug", overrides: [
+                "SDKROOT": link.str,
+                "OTHER_SWIFT_FLAGS": "-DTEST_SDK_$(SDK_VERSION_ACTUAL)",
+            ])
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
+                results.checkNoDiagnostics()
+            }
+            try localFS.move(link, to: tmp.join("Previous.sdk"))
+            try localFS.symlink(link, target: sdk)
+            let first = try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
+                results.checkNoDiagnostics()
+                #expect(results.buildDescriptionInfo.source == .new)
+                return results.buildDescription.signature
+            }
+            let other = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": tmp.join("Previous.sdk").str])
+            try await tester.checkBuildDescription(other, runDestination: .macOS) { results in
+                results.checkNoDiagnostics()
+            }
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
+                #expect(results.buildDescriptionInfo.source == .onDiskCache)
+                let graph = await TargetBuildGraph(workspaceContext: tester.workspaceContext, buildRequest: results.buildRequest, buildRequestContext: results.buildRequestContext)
+                let request = BuildPlanRequest(workspaceContext: tester.workspaceContext, buildRequest: results.buildRequest, buildRequestContext: results.buildRequestContext, buildGraph: graph, provisioningInputs: [:])
+                try localFS.append(sdk.join("SDKSettings.json"), contents: "\n")
+                #expect(try BuildDescriptionSignature.buildDescriptionSignature(request, cacheDir: tmp) == first)
+            }
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
+                #expect(results.buildDescriptionInfo.source == .new)
+                #expect(results.buildDescription.signature != first)
+                results.checkNoDiagnostics()
+            }
+            let plist = sdk.join("SDKSettings.plist")
+            var metadata = try #require(PropertyList.fromPath(plist, fs: localFS).dictValue)
+            metadata["Version"] = "27.2.9"
+            try await localFS.writePlist(plist, metadata)
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
+                #expect(results.buildDescriptionInfo.source == .new)
+                results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                    task.checkCommandLineContains("-DTEST_SDK_270209")
+                }
+                results.checkNoDiagnostics()
             }
         }
     }

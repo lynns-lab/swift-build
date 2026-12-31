@@ -397,11 +397,24 @@ import SWBProtocol
                 #expect(registry.lookup("macosx")?.path.basename == "boot.sdk")
                 #expect(registry.lookup(nameOrPath: "macosx", basePath: .root)?.path.basename == "boot.sdk")
 
-                #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
-                #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
+                await TaskGroup<Void>.concurrentPerform(iterations: 16, maximumParallelism: 16) { _ in
+                    #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
+                }
+                let other = externalSDKsDirPath.join("other.sdk")
+                try await writeSDK(name: other.basename, parentDir: externalSDKsDirPath, settings: ["CanonicalName": "external1.0"])
+                #expect(registry.lookup(other)?.path == other)
+                #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.path.basename == "external.sdk")
 
                 #expect(delegate.errors == [])
                 #expect(delegate.warnings == [])
+
+                let broken = externalSDKsDirPath.join("broken.sdk")
+                try localFS.createDirectory(broken)
+                try localFS.write(broken.join("SDKSettings.plist"), contents: "<broken>")
+                for _ in 0..<16 {
+                    #expect(registry.lookup(broken) == nil)
+                }
+                #expect(delegate.errors.count == 1)
             }
         }
     }

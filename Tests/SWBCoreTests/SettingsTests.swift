@@ -1214,6 +1214,22 @@ import SWBTestSupport
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_MINOR)?.expression.stringRep == "80100")
                 #expect(settings.tableForTesting.lookupMacro(BuiltinMacros.SDK_VERSION_ACTUAL)?.expression.stringRep == "80102")
             }
+
+            let installed = sdksDirPath.join("MacOSX11.1.2.sdk")
+            let removed = sdksDirPath.join("MacOSX11.1.2.removed")
+            let parameters = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": "macosx11.1.2"])
+            func nextSDK() -> SDK? {
+                BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: testTarget).sdk
+            }
+            #expect(nextSDK()?.path == installed)
+            try localFS.move(installed, to: removed)
+            #expect(nextSDK()?.path != installed)
+            let linkTarget = sdksDirPath.join("SDKContents")
+            try localFS.symlink(installed, target: linkTarget)
+            #expect(nextSDK()?.path != installed)
+            #expect(context.sdkRegistry.lookup("macosx10.15.4")?.path == sdksDirPath.join("MacOSX10.15.4.sdk"))
+            try localFS.move(removed, to: linkTarget)
+            #expect(nextSDK()?.path == installed)
         }
     }
 
@@ -3265,6 +3281,37 @@ import SWBTestSupport
             else {
                 Issue.record("unable to look up iOS SDK")
             }
+
+            let parameters = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": "iphoneos"])
+            func nextSettings() -> Settings {
+                BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: testTarget)
+            }
+            try buildRequestContext.keepAliveSettingsCache {
+                let cached = buildRequestContext.getCachedSettings(parameters, target: testTarget)
+                #expect(nextSettings() === cached)
+                let moved = tmpDirPath.join("moved.sdk")
+                try localFS.move(iosSparseSDKPath, to: moved)
+                #expect(nextSettings().sparseSDKs.isEmpty)
+                try localFS.move(moved, to: iosSparseSDKPath)
+                #expect(context.sdkRegistry.lookup(iosSparseSDKPath) != nil)
+                #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
+                #expect(buildRequestContext.getCachedSettings(parameters, target: testTarget) === cached)
+            }
+
+            let metadata = iosSparseSDKPath.join("SDKSettings.plist")
+            let permissions: Int = try localFS.getFilePermissions(metadata)
+            try localFS.setFilePermissions(metadata, permissions: 0)
+            if !FileManager.default.isReadableFile(atPath: metadata.str) {
+                let unreadable = nextSettings()
+                #expect(unreadable.sparseSDKs.isEmpty)
+                #expect(unreadable.warnings.contains { $0.contains("unable to read SDK") })
+                BuildRequestContext(workspaceContext: context).keepAliveSettingsCache {
+                    let unavailable = nextSettings()
+                    #expect(nextSettings() === unavailable)
+                }
+            }
+            try localFS.setFilePermissions(metadata, permissions: permissions)
+            #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
         }
     }
 

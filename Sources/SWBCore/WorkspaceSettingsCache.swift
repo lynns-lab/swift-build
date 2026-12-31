@@ -15,11 +15,47 @@ import SWBMacro
 
 final class WorkspaceSettingsCache: Sendable {
     unowned private let workspaceContext: WorkspaceContext
+    let sdkRegistry: WorkspaceContextSDKRegistry
+    private let externalDiagnostics = Registry<Path, [Diagnostic]>()
+    private let overridingSDKDiagnostics: [Diagnostic]
     private let macroConfigFileLoader: MacroConfigFileLoader
 
-    init(workspaceContext: WorkspaceContext, macroConfigFileLoader: MacroConfigFileLoader) {
+    init(workspaceContext: WorkspaceContext, overridingSDKsDir: Path?) {
         self.workspaceContext = workspaceContext
-        self.macroConfigFileLoader = macroConfigFileLoader
+        self.macroConfigFileLoader = workspaceContext.macroConfigFileLoader
+
+        // The core's diagnostics engine is frozen after initialization.
+        let sdkDiagnostics = DiagnosticsEngine()
+        let delegate = CoreRegistryDelegate(core: workspaceContext.core, diagnosticsEngine: .init(sdkDiagnostics))
+        self.sdkRegistry = WorkspaceContextSDKRegistry(coreSDKRegistry: workspaceContext.core.sdkRegistry, delegate: delegate, userNamespace: workspaceContext.workspace.userNamespace, overridingSDKsDir: overridingSDKsDir) { [weak workspaceContext] path in
+            workspaceContext?.didRegisterExternalSDK(path)
+        }
+        // Overrides load synchronously. Only the external registry can emit diagnostics later.
+        overridingSDKDiagnostics = sdkDiagnostics.diagnostics
+        sdkDiagnostics.addHandler { [externalDiagnostics] diagnostic in
+            guard case .path(let path, _) = diagnostic.location else { return }
+            externalDiagnostics.update(path, update: { $0 + [diagnostic] }, default: { [] })
+        }
+    }
+
+    // Settings decide whether a failed lookup matters. A project SDK can be overridden
+    // and an unavailable additional SDK is a warning.
+    func sdkLookupFailure(_ message: String, at path: Path) -> String {
+        if let diagnostic = externalDiagnostics[path]?.last(where: { $0.behavior == .error }) {
+            return "\(message) (\(diagnostic.data.description))"
+        }
+        return message
+    }
+
+    func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
+        guard !externalDiagnostics.isEmpty else { return overridingSDKDiagnostics }
+        var diagnostics = OrderedSet(overridingSDKDiagnostics)
+        for settings in settings {
+            for path in settings.sdkInputs?.selectedPaths ?? [] {
+                diagnostics.append(contentsOf: (externalDiagnostics[path] ?? []).filter { $0.behavior == .warning })
+            }
+        }
+        return diagnostics.elements
     }
 
     struct MacroConfigCacheKey: Equatable, Hashable {
