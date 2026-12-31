@@ -13,6 +13,7 @@
 public import SWBUtil
 public import SWBProtocol
 import SWBLibc
+import Synchronization
 import class Foundation.ProcessInfo
 public import SWBMacro
 
@@ -588,6 +589,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
 
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
+    private let externalRegistrationLock = SWBMutex<Void>(())
 
     /// The map of SDKs by alias.
     private let sdksByAlias = Registry<String, [SDK]>()
@@ -1178,8 +1180,10 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // We're strict and require it have a .sdk suffix.
         guard path.fileSuffix == ".sdk" else { return nil }
 
-        // Load the SDK.  We don't associate it with a platform.
-        return registerSDK(path, pathResolved, nil, delegate.namespace)
+        // The name, alias and path registries must agree when targets discover an SDK concurrently.
+        return externalRegistrationLock.withLock { _ in
+            sdksByPath[pathResolved] ?? registerSDK(path, pathResolved, nil, delegate.namespace)
+        }
     }
 
     @discardableResult public func synthesizedSDK(platform: Platform, sdkManifestPath: Path, triple versionedTriple: LLVMTriple, additionalContext: SwiftSDKAdditionalContext?, deploymentTargetSettingName: String?) throws -> SDK? {

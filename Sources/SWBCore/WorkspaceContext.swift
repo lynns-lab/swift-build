@@ -224,10 +224,6 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         return inputs.isEmpty ? nil : inputs.map(\.hexString).sorted()
     }
 
-    func isExternalInput(_ path: Path) -> Bool {
-        pathInputs[path] != nil
-    }
-
     @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?) {
         self.overridingSDKInputs = Self.overridingSDKInputs(in: overridingSDKsDir)
         var result: [SDKRegistry] = []

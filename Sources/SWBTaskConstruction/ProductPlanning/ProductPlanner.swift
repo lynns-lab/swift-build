@@ -56,7 +56,7 @@ package struct ProductPlanner
             // Create the product plan for target-independent task producers
             await productPlans.append(WorkspaceProductPlanBuilder(workspaceContext: planRequest.workspaceContext, delegate: delegate).createProductPlan(productPlans, globalProductPlan))
 
-            for diagnostic in planRequest.buildRequestContext.sdkDiagnostics {
+            for diagnostic in planRequest.buildRequestContext.sdkDiagnostics(for: globalProductPlan.allTargets.lazy.map(globalProductPlan.getTargetSettings)) {
                 delegate.emit(diagnostic)
             }
             return (productPlans, globalProductPlan)

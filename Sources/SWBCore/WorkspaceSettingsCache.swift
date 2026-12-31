@@ -16,7 +16,8 @@ import SWBMacro
 final class WorkspaceSettingsCache: Sendable {
     unowned private let workspaceContext: WorkspaceContext
     let sdkRegistry: WorkspaceContextSDKRegistry
-    let sdkDiagnostics = DiagnosticsEngine()
+    private let sdkDiagnostics = DiagnosticsEngine()
+    private let overridingSDKDiagnostics: [Diagnostic]
     private let macroConfigFileLoader: MacroConfigFileLoader
 
     init(workspaceContext: WorkspaceContext, overridingSDKsDir: Path?) {
@@ -26,6 +27,23 @@ final class WorkspaceSettingsCache: Sendable {
         // The core's diagnostics engine is frozen after initialization.
         let delegate = CoreRegistryDelegate(core: workspaceContext.core, diagnosticsEngine: .init(sdkDiagnostics))
         self.sdkRegistry = WorkspaceContextSDKRegistry(coreSDKRegistry: workspaceContext.core.sdkRegistry, delegate: delegate, userNamespace: workspaceContext.workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
+        // Overrides load synchronously. Only the external registry can emit diagnostics later.
+        overridingSDKDiagnostics = sdkDiagnostics.diagnostics
+    }
+
+    func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
+        let external = sdkDiagnostics.diagnostics.dropFirst(overridingSDKDiagnostics.count)
+        guard !external.isEmpty else { return overridingSDKDiagnostics }
+
+        // Implicit dependency resolution evaluates settings for targets outside the final graph.
+        let paths = Set(settings.flatMap(\.sdkInputPaths))
+        var diagnostics = OrderedSet(overridingSDKDiagnostics)
+        for diagnostic in external {
+            if case .path(let path, _) = diagnostic.location, paths.contains(path) {
+                diagnostics.append(diagnostic)
+            }
+        }
+        return diagnostics.elements
     }
 
     struct MacroConfigCacheKey: Equatable, Hashable {

@@ -21,12 +21,14 @@ import Synchronization
 /// This object manages caches which are relevant to the lifetime of that build request + build description.
 public final class BuildRequestContext: Sendable {
     let workspaceContext: WorkspaceContext
-    private let settingsCache: WorkspaceSettingsCache
+    private let cachedSettings = LazyCache { (context: BuildRequestContext) in
+        context.workspaceContext.settingsCache(validatingSDKs: true)
+    }
+    private var settingsCache: WorkspaceSettingsCache { cachedSettings.getValue(self) }
     var sdkRegistry: WorkspaceContextSDKRegistry { settingsCache.sdkRegistry }
 
     public init(workspaceContext: WorkspaceContext) {
         self.workspaceContext = workspaceContext
-        self.settingsCache = workspaceContext.settingsCache(validatingSDKs: true)
     }
 
     private let sdkInputPaths = SWBMutex<Set<Path>>([])
@@ -40,11 +42,8 @@ public final class BuildRequestContext: Sendable {
         sdkRegistry.inputSignatures(for: sdkInputPaths.withLock { $0 })
     }
 
-    package var sdkDiagnostics: [Diagnostic] {
-        OrderedSet(settingsCache.sdkDiagnostics.diagnostics).elements.filter {
-            guard case .path(let path, _) = $0.location, sdkRegistry.isExternalInput(path) else { return true }
-            return sdkInputPaths.withLock { $0.contains(path) }
-        }
+    package func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
+        settingsCache.sdkDiagnostics(for: settings)
     }
 
     private let filesSignatureCache = Registry<[Path], Lazy<FilesSignature>>()

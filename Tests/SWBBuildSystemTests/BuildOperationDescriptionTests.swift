@@ -427,8 +427,11 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
             try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
                 results.checkNoDiagnostics()
             }
+            let pendingRequest = BuildRequestContext(workspaceContext: tester.workspaceContext)
             try localFS.createDirectory(device, recursive: true)
             try localFS.copy(core.loadSDK(.iOS).path.join("SDKSettings.plist"), to: device.join("SDKSettings.plist"))
+            let deviceParameters = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": "iphoneos"])
+            #expect(pendingRequest.getCachedSettings(deviceParameters, target: tester.workspace.projects[0].targets[0]).sdk?.path == device)
             try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
                 #expect(results.buildDescriptionInfo.source == .new)
                 results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
@@ -437,6 +440,8 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 results.checkNoDiagnostics()
             }
             try localFS.write(device.join("SDKSettings.plist"), contents: "<broken>")
+            let byPath = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": device.str])
+            _ = BuildRequestContext(workspaceContext: tester.workspaceContext).getCachedSettings(byPath, target: tester.workspace.projects[0].targets[0])
             try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
                 results.checkError(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
                 results.checkNoDiagnostics()
@@ -490,6 +495,39 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                     results.checkNoDiagnostics()
                 }
                 try localFS.move(current, to: root.join("Link\(version)"))
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func externalSDKDiagnosticsFollowSelectedTargets() async throws {
+        try await withTemporaryDirectory { tmp in
+            let sdk = tmp.join("Broken.sdk")
+            try localFS.createDirectory(sdk)
+            try localFS.write(sdk.join("SDKSettings.plist"), contents: "<broken>")
+            let project = TestProject("Project", groupTree: TestGroup("Sources"), buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)"]),
+            ], targets: [
+                TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["OTHER_LDFLAGS": "-framework Foundation", "CODE_SIGNING_ALLOWED": "NO"]),
+                ]),
+                TestStandardTarget("Candidate", type: .staticLibrary, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
+                ], productReferenceName: "lib$(PRODUCT_NAME).a"),
+            ])
+            let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
+            let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS)
+            func request(_ target: Target) -> BuildRequest {
+                BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: target)], continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            }
+            let targets = tester.workspace.projects[0].targets
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
+                results.checkNoDiagnostics()
+            }
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[1])) { results in
+                results.checkError(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
+                results.checkWarning(.contains("can't find additional SDK"))
+                results.checkNoDiagnostics()
             }
         }
     }

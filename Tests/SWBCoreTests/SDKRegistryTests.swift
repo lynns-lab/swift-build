@@ -397,7 +397,9 @@ import SWBProtocol
                 #expect(registry.lookup("macosx")?.path.basename == "boot.sdk")
                 #expect(registry.lookup(nameOrPath: "macosx", basePath: .root)?.path.basename == "boot.sdk")
 
-                #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
+                await TaskGroup<Void>.concurrentPerform(iterations: 16, maximumParallelism: 16) { _ in
+                    #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
+                }
                 #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
 
                 #expect(delegate.errors == [])
