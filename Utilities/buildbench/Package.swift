@@ -37,5 +37,6 @@ let package = Package(
                 .product(name: "SystemPackage", package: "swift-system", condition: .when(platforms: [.linux, .windows, .android, .openbsd, .custom("freebsd")])),
             ]
         ),
+        .testTarget(name: "buildbenchTests", dependencies: ["buildbench"]),
     ]
 )

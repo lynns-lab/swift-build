@@ -27,6 +27,7 @@ struct BenchmarkRunner {
         var tools: BuiltTools
         var directory: URL
 
+        var sourceDirectory: URL { directory.appending("source") }
         var buildDirectory: URL { directory.appending("build") }
         var moduleCacheDirectory: URL { directory.appending("module-cache") }
         var logDirectory: URL { directory.appending("logs") }
@@ -34,9 +35,9 @@ struct BenchmarkRunner {
     }
 
     private var benchmarkDirectory: URL { workDirectory.appending("benchmarks").appending(spec.name) }
-    private var sourceDirectory: URL { benchmarkDirectory.appending("source") }
-    private var projectDirectory: URL {
-        spec.path.map { sourceDirectory.appending($0) } ?? sourceDirectory
+
+    private func projectDirectory(_ side: Side) -> URL {
+        spec.path.map { side.sourceDirectory.appending($0) } ?? side.sourceDirectory
     }
 
     private var preservedBuildEntries: Set<String> {
@@ -64,25 +65,6 @@ struct BenchmarkRunner {
     func run(into result: inout BenchmarkResult) async throws {
         print("==> Benchmark \(spec.name)" + (spec.description.map { ": \($0)" } ?? ""))
 
-        let benchmarkLogs = benchmarkDirectory.appending("logs")
-        try FileManager.default.removeIfPresent(benchmarkLogs)
-        try FileManager.default.makeDirectory(benchmarkLogs)
-
-        print("    Checking out \(spec.repository.url) @ \(spec.repository.revision)")
-        let commit = try await Git.checkout(
-            url: spec.repository.url,
-            revision: spec.repository.revision,
-            into: sourceDirectory,
-            submodules: spec.repository.submodules,
-            clean: true,
-            log: log("checkout", in: benchmarkLogs)
-        )
-        result.revision = commit
-        print("    \(commit)")
-        guard FileManager.default.exists(projectDirectory) else {
-            throw SpecError(description: "project directory \(projectDirectory.path) does not exist")
-        }
-
         var sides = [Side(kind: .candidate, tools: tools, directory: benchmarkDirectory.appending("candidate"))]
         if let baselineTools {
             sides.append(Side(kind: .baseline, tools: baselineTools, directory: benchmarkDirectory.appending("baseline")))
@@ -91,11 +73,22 @@ struct BenchmarkRunner {
         let isComparison = sides.count > 1
 
         for side in sides {
-            for directory in [side.logDirectory, side.artifactDirectory, side.buildDirectory, side.moduleCacheDirectory] {
-                try FileManager.default.removeIfPresent(directory)
-            }
             for directory in [side.logDirectory, side.artifactDirectory, side.buildDirectory] {
                 try FileManager.default.makeDirectory(directory)
+            }
+
+            // prepareCommand may edit files. Each side starts from the same commit and keeps its own edits across rounds.
+            let revision = result.revision ?? spec.repository.revision
+            print("    Checking out \(spec.repository.url) @ \(revision)")
+            result.revision = try await Git.checkout(
+                url: spec.repository.url,
+                revision: revision,
+                into: side.sourceDirectory,
+                submodules: spec.repository.submodules,
+                log: log("checkout", in: side.logDirectory)
+            )
+            guard FileManager.default.exists(projectDirectory(side)) else {
+                throw SpecError(description: "project directory \(projectDirectory(side).path) does not exist")
             }
             print("    Resolving package dependencies" + (isComparison ? " (\(side.kind.rawValue))" : ""))
             try await resolveCommand(side).checked(log: log("resolve", in: side.logDirectory))
@@ -115,7 +108,7 @@ struct BenchmarkRunner {
                     try FileManager.default.removeIfPresent(side.moduleCacheDirectory)
                 }
                 if let prepareCommand = spec.prepareCommand {
-                    try await Command(arguments: ["/bin/sh", "-c", prepareCommand], directory: projectDirectory)
+                    try await Command(arguments: ["/bin/sh", "-c", prepareCommand], directory: projectDirectory(side))
                         .checked(log: log("\(logName)-prepare", in: side.logDirectory))
                 }
 
@@ -177,13 +170,13 @@ struct BenchmarkRunner {
         case .swiftpm:
             let bin = try swiftpmBinDirectory(side)
             return Command(
-                arguments: [bin.appending("swift-package").path, "--package-path", projectDirectory.path, "--scratch-path", side.buildDirectory.path, "resolve"],
+                arguments: [bin.appending("swift-package").path, "--package-path", projectDirectory(side).path, "--scratch-path", side.buildDirectory.path, "resolve"],
                 environment: spec.environment
             )
         case .xcode:
             return Command(
                 arguments: ["xcrun", "xcodebuild", "-resolvePackageDependencies"] + xcodebuildCommonArguments(side),
-                directory: projectDirectory,
+                directory: projectDirectory(side),
                 environment: try xcodeEnvironment(side)
             )
         }
@@ -195,7 +188,7 @@ struct BenchmarkRunner {
             let options = spec.swiftpm ?? SwiftPMSpec()
             var args = [
                 try swiftpmBinDirectory(side).appending("swift-build").path,
-                "--package-path", projectDirectory.path,
+                "--package-path", projectDirectory(side).path,
                 "--scratch-path", side.buildDirectory.path,
                 "--configuration", options.configuration,
                 "-Xswiftc", "-module-cache-path", "-Xswiftc", side.moduleCacheDirectory.path,
@@ -205,7 +198,7 @@ struct BenchmarkRunner {
             if let target = options.target { args += ["--target", target] }
             if options.buildTests { args.append("--build-tests") }
             args += options.arguments
-            return Command(arguments: args, directory: projectDirectory, environment: spec.environment)
+            return Command(arguments: args, directory: projectDirectory(side), environment: spec.environment)
 
         case .xcode:
             let options = spec.xcode ?? XcodeSpec()
@@ -215,7 +208,7 @@ struct BenchmarkRunner {
                 + ["-resultBundlePath", artifact.path]
                 + ["MODULE_CACHE_DIR=\(side.moduleCacheDirectory.path)"]
                 + options.actions
-            return Command(arguments: args, directory: projectDirectory, environment: try xcodeEnvironment(side))
+            return Command(arguments: args, directory: projectDirectory(side), environment: try xcodeEnvironment(side))
         }
     }
 
@@ -235,7 +228,7 @@ struct BenchmarkRunner {
         guard let bundle = side.tools.buildServiceBundle else {
             throw SpecError(description: "internal error: swift-build (\(side.kind.rawValue)) was not built")
         }
-        return spec.environment.merging(["XCBBUILDSERVICE_PATH": bundle.path]) { _, new in new }
+        return spec.environment.merging(["SWBBUILDSERVICE_PATH": bundle.path, "XCBBUILDSERVICE_PATH": bundle.path]) { _, new in new }
     }
 
     private func swiftpmBinDirectory(_ side: Side) throws -> URL {

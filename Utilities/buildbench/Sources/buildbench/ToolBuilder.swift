@@ -49,19 +49,12 @@ struct ToolBuilder {
         try FileManager.default.makeDirectory(logDirectory)
         let checkout = workDirectory.appending(side.map { "swiftpm-\($0)" } ?? "swiftpm")
         print("==> Checking out SwiftPM\(label) \(revision) from \(url)")
-        let commit = try await Git.checkout(url: url, revision: revision, into: checkout, submodules: false, clean: false, log: log("checkout-swiftpm"))
+        let commit = try await Git.checkout(url: url, revision: revision, into: checkout, submodules: false, log: log("checkout-swiftpm"))
         print("    \(commit)")
 
-        let editLink = checkout.appending("Packages").appending("swift-build")
-        let currentTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: editLink.path)
-        if currentTarget.map({ URL(fileURLWithPath: $0).standardizedFileURL.path }) != swiftBuildPath.standardizedFileURL.path {
-            print("==> Pointing SwiftPM\(label)'s swift-build dependency at \(swiftBuildPath.path)")
-            let package = ["swift", "package", "--package-path", checkout.path]
-            if currentTarget != nil || FileManager.default.exists(editLink) {
-                _ = try? await Command(arguments: package + ["unedit", "--force", "swift-build"]).run(log: log("unedit-swift-build"))
-            }
-            try await Command(arguments: package + ["edit", "swift-build", "--path", swiftBuildPath.path]).checked(log: log("edit-swift-build"))
-        }
+        print("==> Pointing SwiftPM\(label)'s swift-build dependency at \(swiftBuildPath.path)")
+        let package = ["swift", "package", "--package-path", checkout.path]
+        try await Command(arguments: package + ["edit", "swift-build", "--path", swiftBuildPath.path]).checked(log: log("edit-swift-build"))
 
         print("==> Building SwiftPM\(label) (release)")
         let base = ["swift", "build", "-c", "release", "--package-path", checkout.path]

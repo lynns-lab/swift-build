@@ -23,7 +23,7 @@ struct BuildBench: AsyncParsableCommand {
     @Argument(help: "Benchmark JSON specs", completion: .file(extensions: ["json"]))
     var benchmarks: [String]
 
-    @Option(help: "Scratch directory")
+    @Option(help: "Parent directory for per-run checkouts, builds, logs and results")
     var scratchDir: String?
 
     @Option(help: "swift-build checkout to benchmark")
@@ -53,13 +53,17 @@ struct BuildBench: AsyncParsableCommand {
         }
 
         let swiftBuildPath = try resolveSwiftBuildPath(cwd: cwd)
-        let scratchDirectory = scratchDir.map { URL(fileURLWithPath: $0, relativeTo: cwd).absoluteURL }
+        let scratchRoot = scratchDir.map { URL(fileURLWithPath: $0, relativeTo: cwd).absoluteURL }
             ?? swiftBuildPath.appending(".buildbench")
-        try FileManager.default.makeDirectory(scratchDirectory)
+        try FileManager.default.makeDirectory(scratchRoot)
+        // A caller may share the scratch directory with other checkouts or benchmark runs.
+        let runID = UUID().uuidString
+        let scratchDirectory = scratchRoot.appending(runID)
+        try FileManager.default.createDirectory(at: scratchDirectory, withIntermediateDirectories: false)
 
         let timestamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
         let outputURL = output.map { URL(fileURLWithPath: $0, relativeTo: cwd).absoluteURL }
-            ?? scratchDirectory.appending("results").appending("\(timestamp).json")
+            ?? scratchRoot.appending("results").appending("\(timestamp)-\(runID).json")
 
         let swiftBuildState = await Git.describe(swiftBuildPath)
         var results = RunResults(
@@ -122,7 +126,7 @@ struct BuildBench: AsyncParsableCommand {
             tools.buildServiceBundle = try await builder.buildSwiftBuild()
         }
         if specs.contains(where: { $0.buildSystem == .swiftpm }) {
-            let swiftpm = try await builder.buildSwiftPM(url: swiftpmURL, revision: swiftpmRevision)
+            let swiftpm = try await builder.buildSwiftPM(url: swiftpmURL, revision: results.swiftpm?.revision ?? swiftpmRevision)
             tools.swiftpmBinDirectory = swiftpm.binDirectory
             results.swiftpm = .init(location: swiftpmURL, revision: swiftpm.revision)
         }
@@ -141,12 +145,12 @@ struct BuildBench: AsyncParsableCommand {
         guard let commit = await Git.resolveCommit(baseline, in: swiftBuildPath) else {
             throw ValidationError("--baseline: '\(baseline)' is neither a swift-build checkout nor a revision in \(swiftBuildPath.path)")
         }
-        let worktree = scratchDirectory.appending("baseline-swift-build")
-        print("==> Baseline: \(baseline) (\(commit)), checked out in \(worktree.path)")
+        let checkout = scratchDirectory.appending("baseline-swift-build")
+        print("==> Baseline: \(baseline) (\(commit)), checked out in \(checkout.path)")
         let logs = scratchDirectory.appending("logs")
         try FileManager.default.makeDirectory(logs)
-        try await Git.worktree(of: swiftBuildPath, at: worktree, commit: commit, log: verbose ? nil : logs.appending("checkout-baseline-swift-build.log"))
-        return worktree
+        _ = try await Git.checkout(url: swiftBuildPath.path, revision: commit, into: checkout, submodules: false, log: verbose ? nil : logs.appending("checkout-baseline-swift-build.log"))
+        return checkout
     }
 
     private func isSwiftBuildCheckout(_ url: URL) -> Bool {

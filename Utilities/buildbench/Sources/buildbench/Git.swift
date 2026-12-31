@@ -13,30 +13,21 @@
 import Foundation
 
 enum Git {
-    static func checkout(url: String, revision: String, into directory: URL, submodules: Bool, clean: Bool, log: URL?) async throws -> String {
-        if !FileManager.default.exists(directory.appending(".git")) {
-            try FileManager.default.removeIfPresent(directory)
-            try FileManager.default.makeDirectory(directory.deletingLastPathComponent())
-            try await Command(arguments: ["git", "clone", url, directory.path], environment: nonInteractive).checked(log: log)
-        } else {
-            try await git(directory, "remote", "set-url", "origin", url).checked(log: log)
-            try await git(directory, "fetch", "--tags", "--force", "origin").checked(log: log)
-        }
+    static func checkout(url: String, revision: String, into directory: URL, submodules: Bool, log: URL?) async throws -> String {
+        try FileManager.default.makeDirectory(directory.deletingLastPathComponent())
+        try await Command(arguments: ["git", "clone", "--no-checkout", "--", url, directory.path], environment: nonInteractive).checked(log: log)
 
         var resolved: String?
         for candidate in ["origin/\(revision)", revision] where resolved == nil {
-            resolved = try? await git(directory, "rev-parse", "--verify", "--quiet", "\(candidate)^{commit}").capture()
+            resolved = await resolveCommit(candidate, in: directory)
         }
         guard let commit = resolved else {
             throw SpecError(description: "unable to resolve revision '\(revision)' in \(url)")
         }
 
-        try await git(directory, "checkout", "--force", "--detach", commit).checked(log: log)
-        if clean {
-            try await git(directory, "clean", "-ffdx").checked(log: log)
-        }
+        try await git(directory, "checkout", "--detach", commit).checked(log: log)
         if submodules {
-            try await git(directory, "submodule", "update", "--init", "--recursive", "--force").checked(log: log)
+            try await git(directory, "submodule", "update", "--init", "--recursive").checked(log: log)
         }
         return commit
     }
@@ -45,19 +36,9 @@ enum Git {
         try? await git(directory, "rev-parse", "--verify", "--quiet", "\(revision)^{commit}").capture()
     }
 
-    static func worktree(of repository: URL, at directory: URL, commit: String, log: URL?) async throws {
-        if FileManager.default.exists(directory.appending(".git")) {
-            try await git(directory, "checkout", "--force", "--detach", commit).checked(log: log)
-        } else {
-            try FileManager.default.removeIfPresent(directory)
-            try await git(repository, "worktree", "prune").checked(log: log)
-            try await git(repository, "worktree", "add", "--force", "--detach", directory.path, commit).checked(log: log)
-        }
-    }
-
     static func describe(_ directory: URL) async -> (revision: String, dirty: Bool)? {
         guard let revision = try? await git(directory, "rev-parse", "HEAD").capture(),
-              let status = try? await git(directory, "status", "--porcelain", "--untracked-files=no").capture() else {
+              let status = try? await git(directory, "status", "--porcelain", "--untracked-files=normal").capture() else {
             return nil
         }
         return (revision, !status.isEmpty)
