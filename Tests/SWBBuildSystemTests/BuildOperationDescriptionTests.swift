@@ -576,8 +576,15 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 try await writeSDK(name: unrelated.basename, parentDir: tmp, settings: ["CanonicalName": "unrelated1.0"])
                 #expect(context.sdkRegistry.lookup(unrelated) != nil)
                 try localFS.write(unrelated.join("SDKSettings.json"), contents: "{}")
-                let refreshed = BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0])
-                #expect(refreshed.sparseSDKs.map(\.path) == [path])
+                func selectedPaths() -> [Path] {
+                    BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0]).sparseSDKs.map(\.path)
+                }
+                #expect(selectedPaths() == [path])
+                let moved = tmp.join("Removed")
+                try localFS.move(path, to: moved)
+                #expect(selectedPaths() == [path == first ? second : first])
+                try localFS.move(moved, to: path)
+                #expect(selectedPaths() == [path])
             }
         }
     }

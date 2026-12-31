@@ -1427,6 +1427,12 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
     var inputPathsAffectingSettings = OrderedSet<Path>()
     var sdkInputPaths = Set<Path>()
 
+    private func lookupSDK(_ name: String, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
+        try sdkRegistry.lookup(name, activeRunDestination: activeRunDestination) {
+            sdkInputPaths.insert($0)
+        }
+    }
+
     private func lookupSDK(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
         try sdkRegistry.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination) {
             sdkInputPaths.insert($0)
@@ -2657,7 +2663,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                 platformTable.push(BuiltinMacros.CORRESPONDING_DEVICE_PLATFORM_NAME, literal: correspondingPlatform.name)
                 platformTable.push(BuiltinMacros.CORRESPONDING_DEVICE_PLATFORM_DIR, literal: correspondingPlatform.path.str)
                 if let correspondingSDKName = correspondingPlatform.sdkCanonicalName,
-                    let correspondingSDK = try? sdkRegistry.lookup(correspondingSDKName, activeRunDestination: parameters.activeRunDestination) {
+                    let correspondingSDK = try? lookupSDK(correspondingSDKName, activeRunDestination: parameters.activeRunDestination) {
                     platformTable.push(BuiltinMacros.CORRESPONDING_DEVICE_SDK_NAME, literal: correspondingSDK.canonicalName)
                     platformTable.push(BuiltinMacros.CORRESPONDING_DEVICE_SDK_DIR, literal: correspondingSDK.path.str)
                 }
@@ -2666,7 +2672,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                 platformTable.push(BuiltinMacros.CORRESPONDING_SIMULATOR_PLATFORM_NAME, literal: correspondingPlatform.name)
                 platformTable.push(BuiltinMacros.CORRESPONDING_SIMULATOR_PLATFORM_DIR, literal: correspondingPlatform.path.str)
                 if let correspondingSDKName = correspondingPlatform.sdkCanonicalName,
-                    let correspondingSDK = try? sdkRegistry.lookup(correspondingSDKName, activeRunDestination: parameters.activeRunDestination) {
+                    let correspondingSDK = try? lookupSDK(correspondingSDKName, activeRunDestination: parameters.activeRunDestination) {
                     platformTable.push(BuiltinMacros.CORRESPONDING_SIMULATOR_SDK_NAME, literal: correspondingSDK.canonicalName)
                     platformTable.push(BuiltinMacros.CORRESPONDING_SIMULATOR_SDK_DIR, literal: correspondingSDK.path.str)
                 }
@@ -4013,7 +4019,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                     destinationPlatform.name,
                 ]
 
-                let resolvedCandidates = candidates.map { ($0, try? sdkRegistry.lookup($0, activeRunDestination: runDestination)?.canonicalName) }
+                let resolvedCandidates = candidates.map { ($0, try? lookupSDK($0, activeRunDestination: runDestination)?.canonicalName) }
 
                 requiredSDKCanonicalName = resolvedCandidates.compactMap { $0.1 }.first
             }

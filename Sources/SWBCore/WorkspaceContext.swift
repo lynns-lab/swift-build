@@ -262,7 +262,17 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     }
 
     public func lookup(_ name: String, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
-        try lookupInEach { try $0.lookup(name, activeRunDestination: activeRunDestination) }
+        try lookup(name, activeRunDestination: activeRunDestination, recording: { _ in })
+    }
+
+    func lookup(_ name: String, activeRunDestination: RunDestinationInfo?, recording: (Path) -> Void) throws -> SDK? {
+        try lookupInEach { registry in
+            let sdk = try registry.lookup(name, activeRunDestination: activeRunDestination)
+            if let sdk, registry === externalRegistry {
+                recording(sdk.path)
+            }
+            return sdk
+        }
     }
 
     public func lookup(_ path: Path) -> SDK? {
@@ -336,7 +346,7 @@ public final class WorkspaceContext: Sendable {
 
     /// Helper object for cached workspace specific settings.
     private let _workspaceSettings: UnsafeDelayedInitializationSendableWrapper<WorkspaceSettings>
-    private let _workspaceSettingsCache = SWBMutex<WorkspaceSettingsCache?>(nil)
+    private let _workspaceSettingsCache = SWBMutex<(settings: WorkspaceSettingsCache?, externalSDKPaths: OrderedSet<Path>)>((nil, []))
     internal var workspaceSettings: WorkspaceSettings {
         _workspaceSettings.value
     }
@@ -346,18 +356,20 @@ public final class WorkspaceContext: Sendable {
 
     /// Settings and bound properties retain SDK objects. Replace them together between requests.
     func settingsCache(validatingSDKs: Bool) -> WorkspaceSettingsCache {
-        _workspaceSettingsCache.withLock { cache in
-            if let cache, !validatingSDKs || cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir) {
-                return cache
+        _workspaceSettingsCache.withLock { state in
+            if let cache = state.settings {
+                if !validatingSDKs || cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir) {
+                    return cache
+                }
+                state.externalSDKPaths.append(contentsOf: cache.sdkRegistry.externalSDKPaths)
             }
             let newCache = WorkspaceSettingsCache(workspaceContext: self, overridingSDKsDir: overridingSDKsDir)
-            // A target may refer by name to an SDK discovered by path in an earlier request.
-            if let cache {
-                for path in cache.sdkRegistry.externalSDKPaths {
-                    _ = newCache.sdkRegistry.lookup(path)
-                }
+            // A target may refer by name to a previously discovered SDK. Keep probing its
+            // original path even when the installation disappears temporarily.
+            for path in state.externalSDKPaths {
+                _ = newCache.sdkRegistry.lookup(path)
             }
-            cache = newCache
+            state.settings = newCache
             return newCache
         }
     }
