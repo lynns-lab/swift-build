@@ -151,14 +151,18 @@ import SWBProtocol
                 #expect(Set(sdk.inputSignaturePaths).isSubset(of: inputs))
             }
 
-            // Apple SDKs have a SystemVersion.plist and other SDKs don't, so the lookup is skipped for them.
             let apple = try #require(registry.lookup("macosx"))
             #expect(apple.inputSignaturePaths == [
                 apple.path.join("SDKSettings.plist"),
+                apple.path.join("SDKSettings.json"),
                 apple.path.join("System/Library/CoreServices/SystemVersion.plist"),
             ])
             let other = try #require(registry.lookup("toastos"))
-            #expect(other.inputSignaturePaths == [other.path.join("SDKSettings.plist")])
+            #expect(other.inputSignaturePaths == [
+                other.path.join("SDKSettings.plist"),
+                other.path.join("SDKSettings.json"),
+                other.path.join("System/Library/CoreServices/SystemVersion.plist"),
+            ])
 
             // The SDKs are visited in a deterministic (path-sorted) order, so the signature is stable across
             // registry rebuilds even though `allSDKs` itself comes from an unordered dictionary.
@@ -171,6 +175,21 @@ import SWBProtocol
             try await localFS.writePlist(editedSDK.path.join("SDKSettings.plist"), ["CanonicalName": "toastos1.0", "Version": "2.0", "IsBaseSDK": "YES"])
             let after = FilesSignature(inputs)
             #expect(before != after)
+
+            let json = apple.path.join("SDKSettings.json")
+            try localFS.write(json, contents: #"{"Version":"10.15"}"#)
+            let registrySignature = FilesSignature(inputs)
+            let sdkSignature = apple.inputsSignature
+            try localFS.write(json, contents: #"{"Version":"10.15","DefaultDeploymentTarget":"10.13"}"#)
+            #expect(registrySignature != FilesSignature(inputs))
+            #expect(sdkSignature != apple.inputsSignature)
+
+            let version = other.path.join("System/Library/CoreServices/SystemVersion.plist")
+            try localFS.createDirectory(version.dirname, recursive: true)
+            try await localFS.writePlist(version, ["ProductBuildVersion": "1A1"])
+            let beforeVersionChange = FilesSignature(inputs)
+            try await localFS.writePlist(version, ["ProductBuildVersion": "1A22"])
+            #expect(beforeVersionChange != FilesSignature(inputs))
 
             #expect(delegate.errors == [])
         }

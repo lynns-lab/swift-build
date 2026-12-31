@@ -22,6 +22,24 @@ import SWBMacro
 @_spi(Testing) import SWBCore
 
 @Suite fileprivate struct CommandLineSpecTests: CoreBasedTests {
+    @Test
+    func swiftPrescanKeyChangesWithSDKInputs() throws {
+        func signature(_ sdkInputsSignature: String) throws -> ByteString {
+            let payload = SwiftDriverPayload(
+                uniqueID: "Tool", compilerLocation: .path(.root.join("swiftc")), compilerVersion: "6.3",
+                moduleName: "Tool", outputPrefix: "Tool", tempDirPath: .root, explicitModulesTempDirPath: .root,
+                variant: "normal", slice: "arm64", cohortArchitectures: ["arm64"],
+                eagerCompilationEnabled: true, explicitModulesEnabled: true, commandLine: ["swiftc", "-sdk", "/SDK"],
+                ruleInfo: ["SwiftDriver", "Tool"], isUsingWholeModuleOptimization: false, casOptions: nil,
+                enablePrescanCaching: true, reportRequiredTargetDependencies: .no, linkerResponseFilePath: nil,
+                linkerResponseFileFormat: .unixShellQuotedSpaceSeparated, dependencyFilteringRootPath: nil,
+                sdkInputsSignature: sdkInputsSignature, verifyScannerDependencies: false,
+                scannerDiagnosticsOutputPath: nil, diagnosticAttachmentInfo: nil, casFSIngestion: nil)
+            return try payload.computeGlobalSignature(fs: PseudoFS(), workingDirectory: .root)
+        }
+        #expect(try signature("first") != signature("second"))
+    }
+
     @Test(.skipHostOS(.windows, "output parsing on Windows needs a lot of work"))
     func genericOutputParser() async throws {
         let delegate = CapturingTaskParserDelegate()

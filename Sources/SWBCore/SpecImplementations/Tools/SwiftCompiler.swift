@@ -511,11 +511,6 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
     public func computeGlobalSignature(fs: any FSProxy, workingDirectory: Path) throws -> ByteString {
         // FIXME: Sink the logic of this into the swift-driver
 
-        // FIXME: This is lacking a systematic way to compute an identity key for the SDK.
-        // It is only sound if Xcode is used and it is on a path that changes based on the identity of Xcode's contents.
-        //   * Need to figure out a systematic way to get identity for the Xcode SDK or fail the build if it cannot be determined.
-        //   * Need to figure out a way to get identify for the SDK of non-mac platforms that don't use Xcode.
-
         var commandLine = try ResponseFiles.expandResponseFiles(
             self.commandLine,
             fileSystem: fs,
@@ -530,9 +525,10 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
             }
         }
         let serializer = MsgPackSerializer()
-        serializer.serializeAggregate(10) {
+        serializer.serializeAggregate(11) {
             // A different compiler may plan the build differently.
             serializer.serialize(self.compilerVersion)
+            serializer.serialize(self.sdkInputsSignature)
             serializer.serialize(self.moduleName)
             serializer.serialize(self.outputPrefix)
             serializer.serialize(self.variant)

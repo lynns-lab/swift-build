@@ -99,16 +99,15 @@ public final class SDK: Sendable {
     /// The path of the SDK.
     public let path: Path
 
-    /// The metadata files which identify this SDK: `SDKSettings.plist`, and for Apple SDKs the `SystemVersion.plist` which supplies `ProductBuildVersion`.
+    /// The SDK registry reads `SDKSettings.plist` and `SystemVersion.plist`. The Swift driver reads `SDKSettings.json`.
     ///
     /// Hashing these with `FilesSignature` detects an SDK updated in place, where its path doesn't change. Only these files are returned, never the SDK bundle root, because `FilesSignature` recursively traverses any directory it is given and would walk every header in the SDK.
     public var inputSignaturePaths: [Path] {
-        var paths = [path.join("SDKSettings.plist")]
-        // Other SDKs don't have a SystemVersion.plist.
-        if defaultVariant?.llvmTargetTripleVendor == "apple" {
-            paths.append(path.join("System/Library/CoreServices/SystemVersion.plist"))
-        }
-        return paths
+        [
+            path.join("SDKSettings.plist"),
+            path.join("SDKSettings.json"),
+            path.join("System/Library/CoreServices/SystemVersion.plist"),
+        ]
     }
 
     /// A signature of `inputSignaturePaths`, for mixing into the signatures of tasks which read the SDK.
@@ -1039,8 +1038,8 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
 
     /// The on-disk files whose contents determine the identity of the registered SDKs.
     ///
-    /// These are the small metadata files that carry an SDK's version and settings: `SDKSettings.plist`,
-    /// and for Apple SDKs the `SystemVersion.plist` that supplies `ProductBuildVersion`. Hashing these
+    /// These are the small metadata files that carry an SDK's version and settings: `SDKSettings.plist`, `SDKSettings.json`,
+    /// and the optional `SystemVersion.plist` that supplies `ProductBuildVersion`. Hashing these
     /// (via `FilesSignature`) lets callers detect in-place SDK updates — e.g. a version bump applied to an
     /// existing install where the SDK path does not change — which are otherwise invisible to a long-running
     /// build service that caches this registry for the process lifetime.
