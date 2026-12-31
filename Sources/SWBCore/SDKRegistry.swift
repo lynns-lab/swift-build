@@ -124,14 +124,22 @@ public final class SDK: Sendable {
         FilesSignature(inputSignaturePaths).hexString
     }
 
-    private let sharedSwiftPlanSignatures = Registry<String, String>()
+    private struct SwiftPlanSignatureKey: Hashable {
+        let inputsSignature: String
+        let readable: [Bool]
+    }
+
+    private let sharedSwiftPlanSignatures = Registry<SwiftPlanSignatureKey, String>()
 
     /// Use the local file signature to avoid rereading the SDK for every target.
     /// Only metadata contents can identify the same SDK installed on different machines.
     package func sharedSwiftPlanSignature(for inputsSignature: String, sparseSDKs: [SDK] = []) throws -> String {
-        try sharedSwiftPlanSignatures.getOrInsert(inputsSignature) {
+        let inputs = inputSignaturePaths + sparseSDKs.flatMap(\.inputSignaturePaths)
+        // The base SDK outlives the workspace registry. FilesSignature does not track changes in access permissions.
+        let key = SwiftPlanSignatureKey(inputsSignature: inputsSignature, readable: inputs.map { FileManager.default.isReadableFile(atPath: $0.str) })
+        return try sharedSwiftPlanSignatures.getOrInsert(key) {
             let hash = SHA256Context()
-            for path in inputSignaturePaths + sparseSDKs.flatMap(\.inputSignaturePaths) {
+            for path in inputs {
                 do {
                     let contents = try localFS.read(path)
                     hash.add(number: Int64(contents.count))
