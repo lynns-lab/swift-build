@@ -51,7 +51,7 @@ final class WorkspaceSettingsCache: Sendable {
         guard !externalDiagnostics.isEmpty else { return overridingSDKDiagnostics }
         var diagnostics = OrderedSet(overridingSDKDiagnostics)
         for settings in settings {
-            for path in settings.selectedSDKPaths ?? [] {
+            for path in settings.sdkInputs?.selectedPaths ?? [] {
                 diagnostics.append(contentsOf: (externalDiagnostics[path] ?? []).filter { $0.behavior == .warning })
             }
         }

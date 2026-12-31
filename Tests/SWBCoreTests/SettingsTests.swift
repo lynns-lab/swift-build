@@ -3283,24 +3283,29 @@ import SWBTestSupport
             }
 
             let parameters = BuildParameters(configuration: "Debug", overrides: ["SDKROOT": "iphoneos"])
-            let cached = buildRequestContext.getCachedSettings(parameters, target: testTarget)
             func nextSettings() -> Settings {
                 BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: testTarget)
             }
-            #expect(nextSettings() === cached)
-            let moved = tmpDirPath.join("moved.sdk")
-            try localFS.move(iosSparseSDKPath, to: moved)
-            #expect(nextSettings().sparseSDKs.isEmpty)
-            try localFS.move(moved, to: iosSparseSDKPath)
-            #expect(context.sdkRegistry.lookup(iosSparseSDKPath) != nil)
-            #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
-            #expect(buildRequestContext.getCachedSettings(parameters, target: testTarget) === cached)
+            try buildRequestContext.keepAliveSettingsCache {
+                let cached = buildRequestContext.getCachedSettings(parameters, target: testTarget)
+                #expect(nextSettings() === cached)
+                let moved = tmpDirPath.join("moved.sdk")
+                try localFS.move(iosSparseSDKPath, to: moved)
+                #expect(nextSettings().sparseSDKs.isEmpty)
+                try localFS.move(moved, to: iosSparseSDKPath)
+                #expect(context.sdkRegistry.lookup(iosSparseSDKPath) != nil)
+                #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
+                #expect(buildRequestContext.getCachedSettings(parameters, target: testTarget) === cached)
+            }
 
             let metadata = iosSparseSDKPath.join("SDKSettings.plist")
             let permissions: Int = try localFS.getFilePermissions(metadata)
             try localFS.setFilePermissions(metadata, permissions: 0)
             if !FileManager.default.isReadableFile(atPath: metadata.str) {
-                #expect(nextSettings().sparseSDKs.isEmpty)
+                let unreadable = nextSettings()
+                #expect(unreadable.sparseSDKs.isEmpty)
+                #expect(unreadable.warnings.contains { $0.contains("unable to read SDK") })
+                #expect(nextSettings() !== unreadable)
             }
             try localFS.setFilePermissions(metadata, permissions: permissions)
             #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])

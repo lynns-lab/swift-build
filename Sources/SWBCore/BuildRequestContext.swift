@@ -14,7 +14,6 @@ public import SWBProtocol
 public import SWBUtil
 public import SWBMacro
 import Foundation
-import Synchronization
 
 /// Encapsulates the context relevant to the work needed to construct a build description for an incoming build request.
 ///
@@ -31,16 +30,7 @@ public final class BuildRequestContext: Sendable {
         self.workspaceContext = workspaceContext
     }
 
-    private let sdkInputPaths = SWBMutex<Set<Path>>([])
-
-    private func recordSDKInputs(_ paths: Set<Path>) {
-        guard !paths.isEmpty else { return }
-        sdkInputPaths.withLock { $0.formUnion(paths) }
-    }
-
-    package var workspaceSDKInputs: [String]? {
-        sdkRegistry.inputSignatures(for: sdkInputPaths.withLock { $0 })
-    }
+    package var overridingSDKInputs: [String]? { sdkRegistry.overridingSDKInputs }
 
     package func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
         settingsCache.sdkDiagnostics(for: settings)
@@ -50,9 +40,7 @@ public final class BuildRequestContext: Sendable {
 
     /// Gets the result of the property-binding pass of settings construction.
     func getCachedSettingsBoundProperties(_ parameters: BuildParameters, settingsContext: SettingsContext) -> SettingsBoundPropertiesResult {
-        let settings = settingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
-        recordSDKInputs(settings.sdkInputPaths)
-        return settings
+        settingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
     }
 
     /// Gets the file signature for the specified set of paths. This is cached for the lifetime of the build request.
@@ -129,9 +117,7 @@ public final class BuildRequestContext: Sendable {
 
     /// Get the cached settings for the given parameters, without considering the context of any project/target.
     package func getCachedSettings(_ parameters: BuildParameters, purpose: SettingsPurpose = .build) -> Settings {
-        let settings = settingsCache.getCachedSettings(parameters, buildRequestContext: self, purpose: purpose, filesSignature: filesSignature(for:))
-        recordSDKInputs(settings.sdkInputPaths)
-        return settings
+        settingsCache.getCachedSettings(parameters, buildRequestContext: self, purpose: purpose, filesSignature: filesSignature(for:))
     }
 
     /// Get the cached settings for the given parameters and project.
@@ -148,9 +134,7 @@ public final class BuildRequestContext: Sendable {
     ///
     /// - remark: This is private so that clients don't somehow call this with a project which doesn't match the target.  There are public methods covering this one.
     private func getCachedSettings(_ parameters: BuildParameters, project: Project, target: Target?, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs?, impartedBuildProperties: [ImpartedBuildProperties]?, artifactBundleInfo: [ArtifactBundleInfo]?, compilationCachingInfo: CompilationCachingInfo?) -> Settings {
-        let settings = settingsCache.getCachedSettings(parameters, project: project, target: target, purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, buildRequestContext: self, filesSignature: filesSignature(for:))
-        recordSDKInputs(settings.sdkInputPaths)
-        return settings
+        settingsCache.getCachedSettings(parameters, project: project, target: target, purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, buildRequestContext: self, filesSignature: filesSignature(for:))
     }
 
     @_spi(Testing) public func getCachedMacroConfigFile(_ path: Path, project: Project? = nil, context: MacroConfigLoadContext) -> MacroConfigInfo {

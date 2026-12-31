@@ -590,7 +590,12 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
 
-    private let failedExternalRegistrations = SWBMutex<Set<Path>>([])
+    private struct Registrations {
+        var loaded = OrderedSet<Path>()
+        var failed = Set<Path>()
+        var readFailed = false
+    }
+    private let registrations = SWBMutex(Registrations())
     private let didRegisterExternalSDK: @Sendable (Path) -> Void
 
     /// The map of SDKs by alias.
@@ -630,6 +635,16 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         }
     }
 
+    func canReuse(externalSDKPaths: [Path]) -> Bool {
+        guard type != .builtin else { return true }
+        return registrations.withLock { state in
+            guard !state.readFailed else { return false }
+            // Concurrent registries can discover the same paths in different orders.
+            // Preserve workspace priority among the installations still available.
+            return state.loaded.isEmpty || externalSDKPaths.filter { state.loaded.contains($0) }.elementsEqual(state.loaded)
+        }
+    }
+
     /// Register all the SDKs in the given directory.
     private func registerSDKsInDirectory(_ path: Path, _ platform: Platform?) {
         guard let pathResolved = try? localFS.realpath(path) else { return }
@@ -651,7 +666,9 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         for (sdkPath, sdkPathResolved) in sdkPaths {
             guard !sdkNamesTargetedByLinks.contains(sdkPath.basename) else { continue }
             guard sdksByPath[sdkPathResolved] == nil else { continue }
-            registerSDK(sdkPath, sdkPathResolved, platform)
+            registerSDK(sdkPath, sdkPathResolved, platform) {
+                registrations.withLock { $0.readFailed = true }
+            }
         }
     }
 
@@ -666,7 +683,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// - parameter pathResolved: The resolved (normalized) path to the SDK directory.
     /// - parameter platform: The platform in which to register the SDK, if any.
     /// - parameter namespace: When non-nil, runs `loadExtendedInfo` before publishing the SDK, closing the publish-before-load window for concurrent lookups. Pass on on-demand registration paths e.g. `lookup(_: Path)`, `synthesizedSDK(...)`; omit during the Core-init directory scan. Returns nil on parse failure.
-    @discardableResult private func registerSDK(_ path: Path, _ pathResolved: Path, _ platform: Platform?, _ namespace: MacroNamespace? = nil) -> SDK? {
+    @discardableResult private func registerSDK(_ path: Path, _ pathResolved: Path, _ platform: Platform?, _ namespace: MacroNamespace? = nil, onReadFailure: () -> Void) -> SDK? {
         // Clients are responsible for checking this
         assert(sdksByPath[pathResolved] == nil)
 
@@ -675,11 +692,15 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // We silently ignore missing SDKSettings.plist
         guard localFS.exists(sdkSettingsPath) else { return nil }
 
-        var data: PropertyListItem
+        let data: PropertyListItem
         do {
-            data = try PropertyList.fromPath(sdkSettingsPath, fs: localFS)
-        } catch {
+            data = try PropertyList.fromBytes(localFS.read(sdkSettingsPath).bytes)
+        } catch let error as PropertyListConversionError {
             delegate.error(path, "unable to load SDK: '\(sdkSettingsPath.basename)' was malformed: \(error)")
+            return nil
+        } catch {
+            onReadFailure()
+            delegate.error(path, "unable to read SDK: '\(sdkSettingsPath.basename)': \(error)")
             return nil
         }
 
@@ -1187,15 +1208,16 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         guard path.fileSuffix == ".sdk" else { return nil }
 
         // The name, alias and path registries must agree when targets discover an SDK concurrently.
-        return failedExternalRegistrations.withLock { failures in
+        return registrations.withLock { state in
             if let sdk = sdksByPath[pathResolved] { return sdk }
             // A failed parse is valid only for this snapshot. Only successful discoveries
             // establish the order of name lookup across requests.
-            guard !failures.contains(path) else { return nil }
-            guard let sdk = registerSDK(path, pathResolved, nil, delegate.namespace) else {
-                failures.insert(path)
+            guard !state.failed.contains(path) else { return nil }
+            guard let sdk = registerSDK(path, pathResolved, nil, delegate.namespace, onReadFailure: { state.readFailed = true }) else {
+                state.failed.insert(path)
                 return nil
             }
+            state.loaded.append(path)
             didRegisterExternalSDK(path)
             return sdk
         }

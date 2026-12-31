@@ -505,11 +505,13 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
             let sdk = tmp.join("Broken.sdk")
             try localFS.createDirectory(sdk)
             try localFS.write(sdk.join("SDKSettings.plist"), contents: "<broken>")
+            let overridden = tmp.join("Overridden.sdk")
+            try localFS.copy(sdk, to: overridden)
             let project = TestProject("Project", groupTree: TestGroup("Sources"), buildConfigurations: [
                 TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)"]),
             ], targets: [
                 TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
-                    TestBuildConfiguration("Debug", buildSettings: ["SDKROOT": sdk.str, "OTHER_LDFLAGS": "-framework Foundation", "CODE_SIGNING_ALLOWED": "NO"]),
+                    TestBuildConfiguration("Debug", buildSettings: ["SDKROOT": overridden.str, "OTHER_LDFLAGS": "-framework Foundation", "CODE_SIGNING_ALLOWED": "NO"]),
                 ]),
                 TestStandardTarget("Candidate", type: .staticLibrary, buildConfigurations: [
                     TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
@@ -525,6 +527,11 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
             }
             let targets = tester.workspace.projects[0].targets
             try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
+                results.checkNoDiagnostics()
+            }
+            try localFS.write(sdk.join("SDKSettings.json"), contents: "{}")
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
+                #expect(results.buildDescriptionInfo.source != .new)
                 results.checkNoDiagnostics()
             }
             try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[1])) { results in
@@ -592,7 +599,12 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 #expect(selectedPaths() == [path])
                 let late = tmp.join("Late-\(path.basename)")
                 try await writeSDK(name: late.basename, parentDir: tmp, settings: ["CanonicalName": "late1.0"])
+                let other = tmp.join("Other-\(path.basename)")
+                try await writeSDK(name: other.basename, parentDir: tmp, settings: ["CanonicalName": "late1.0"])
+                let current = context.sdkRegistry
                 #expect(previous.lookup(late) != nil)
+                #expect(current.lookup(other)?.path == other)
+                #expect(current.lookup(late)?.path == late)
                 #expect(context.sdkRegistry.lookup("late1.0")?.path == late)
                 let moved = tmp.join("Removed")
                 try localFS.move(path, to: moved)

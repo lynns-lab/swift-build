@@ -35,7 +35,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         let buildParameters: BuildParameters
         let provisioningInputs: ProvisioningTaskInputs
         let macroConfigSignature: FilesSignature
-        let selectedSDKPaths: [Path]?
+        let sdkInputs: Settings.SDKInputs?
         let specializeGuidForActiveRunDestination: Bool
     }
 
@@ -43,7 +43,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         let name: String
         /// Only for the first project, whose settings choose the cache directory. Other projects' xcconfig files are covered by their targets.
         let macroConfigSignature: FilesSignature?
-        let selectedSDKPaths: [Path]?
+        let sdkInputs: Settings.SDKInputs?
     }
 
     let workspaceSignature: String
@@ -67,7 +67,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
     /// SDKs that have no `ProductBuildVersion`, and edits to `SDKSettings.plist`/`SDKSettings.json` that don't move
     /// the version — so an updated SDK forces a fresh build description rather than reusing the previous one from disk.
     let sdkInputsSignature: FilesSignature
-    let workspaceSDKInputs: [String]?
+    let overridingSDKInputs: [String]?
 
     fileprivate init(_ request: BuildPlanRequest) {
         workspaceSignature = request.workspaceContext.workspace.signature
@@ -91,7 +91,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
                 buildParameters: $0.parameters,
                 provisioningInputs: request.provisioningInputs(for: $0),
                 macroConfigSignature: settings.inputPathsAffectingSettingsSignature,
-                selectedSDKPaths: settings.selectedSDKPaths,
+                sdkInputs: settings.sdkInputs,
                 specializeGuidForActiveRunDestination: $0.specializeGuidForActiveRunDestination)
         }
         let firstProjectGUID = request.workspaceContext.workspace.projects.first?.guid
@@ -100,7 +100,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
             return ProjectMetadata(
                 name: $0.name,
                 macroConfigSignature: settings?.inputPathsAffectingSettingsSignature,
-                selectedSDKPaths: settings?.selectedSDKPaths)
+                sdkInputs: settings?.sdkInputs)
         }
         systemInfo = request.workspaceContext.systemInfo
         userInfo = request.workspaceContext.userInfo?.filteredUserInfoForSignature
@@ -112,7 +112,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         // Hash the SDK metadata files directly, so in-place SDK edits — including version bumps and SDKs updated
         // independently of Xcode — force a fresh build description instead of reusing a stale one from disk.
         sdkInputsSignature = request.workspaceContext.core.sdkInputsSignature
-        workspaceSDKInputs = request.buildRequestContext.workspaceSDKInputs
+        overridingSDKInputs = request.buildRequestContext.overridingSDKInputs
     }
 }
 
