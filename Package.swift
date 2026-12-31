@@ -372,7 +372,7 @@ let package = Package(
             swiftSettings: swiftSettings(languageMode: .v6)),
         .testTarget(
             name: "SWBServiceCoreTests",
-            dependencies: ["SWBServiceCore"],
+            dependencies: ["SWBServiceCore", "SWBUtil"],
             swiftSettings: swiftSettings(languageMode: .v6)),
         .testTarget(
             name: "SWBCoreTests",
@@ -402,7 +402,7 @@ let package = Package(
             swiftSettings: swiftSettings(languageMode: .v6)),
         .testTarget(
             name: "SWBBuildServiceTests",
-            dependencies: ["SwiftBuild", "SWBBuildService", "SWBTestSupport"],
+            dependencies: ["SwiftBuild", "SWBBuildService", "SWBServiceCore", "SWBTestSupport"],
             swiftSettings: swiftSettings(languageMode: .v6)),
         .testTarget(
             name: "SWBTestSupportTests",

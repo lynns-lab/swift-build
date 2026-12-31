@@ -11,8 +11,45 @@
 //===----------------------------------------------------------------------===//
 
 import Testing
+import SWBServiceCore
+import SWBUtil
+import Synchronization
 
 @Suite fileprivate struct ServiceCoreTests {
     @Test func basics() {
+    }
+
+    /// A service which counts how many times its shutdown work runs.
+    private final class CountingService: Service, @unchecked Sendable {
+        let shutdownCount = SWBMutex(0)
+
+        override func performShutdown(_ error: (any Error)?) {
+            shutdownCount.withLock { $0 += 1 }
+            super.performShutdown(error)
+        }
+    }
+
+    /// Shutdown can be requested concurrently from the connection's receive and send pumps (e.g. when the client exits); the shutdown work must only run once.
+    @Test func shutdownRunsOnce() async throws {
+        let (input, writer) = try PipeIO.makePipe()
+        let (reader, output) = try PipeIO.makePipe()
+        let pluginManager = await MutablePluginManager(pluginLoadingFilter: { _ in true })
+        let service = await CountingService(inputFD: input, outputFD: output, connectionMode: .inProcess, pluginManager: pluginManager)
+        service.resume()
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<64 {
+                group.addTask {
+                    service.shutdown(nil)
+                }
+            }
+        }
+
+        service.shutdown(nil)
+        try await service.run()
+        try PipeIO.close(writer)
+        #expect(try await PipeIO.read(from: reader, upTo: 1) == nil)
+        try PipeIO.close(reader)
+        #expect(service.shutdownCount.withLock { $0 } == 1)
     }
 }

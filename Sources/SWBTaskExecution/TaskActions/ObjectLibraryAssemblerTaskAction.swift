@@ -37,28 +37,26 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
             try? executionDelegate.fs.remove(options.output)
             try executionDelegate.fs.createDirectory(options.output, recursive: true)
 
-            // Track basename usage for duplicate detection and build destination mappings
-            var basenameCount: [String: Int] = [:]
+            // Reserve generated names too. Later duplicates can resume at the first untried suffix.
+            var nextSuffixByName: [String: Int] = [:]
             var inputsWithDestinations: [(source: Path, destination: String)] = []
 
             // Process each input to determine its destination name
             for input in options.inputs {
-                // Always use lowercase basenames to avoid collisions on case-insenitive filesystems
-                let basename = input.basename.lowercased()
-                let count = basenameCount[basename, default: 0]
-                basenameCount[basename] = count + 1
-
-                let destinationName: String
-                if count == 0 {
-                    // First occurrence, use original name
-                    destinationName = basename
-                } else {
-                    // Duplicate detected, add suffix before extension
-                    let nameWithoutSuffix = input.withoutSuffix
-                    let suffix = input.fileSuffix  // Includes the dot
-                    destinationName = "\(Path(nameWithoutSuffix).basename)-\(count)\(suffix)"
+                // Always use lowercase basenames to avoid collisions on case-insensitive filesystems
+                let basename = Path(input.basename.lowercased())
+                var destinationName = basename.str
+                if var count = nextSuffixByName[destinationName] {
+                    let nameWithoutSuffix = basename.basenameWithoutSuffix
+                    let suffix = basename.fileSuffix  // Includes the dot
+                    repeat {
+                        destinationName = "\(nameWithoutSuffix)-\(count)\(suffix)"
+                        count += 1
+                    } while nextSuffixByName[destinationName] != nil
+                    nextSuffixByName[basename.str] = count
                 }
 
+                nextSuffixByName[destinationName] = 1
                 inputsWithDestinations.append((source: input, destination: destinationName))
             }
 

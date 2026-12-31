@@ -13,11 +13,32 @@
 import Testing
 import SWBUtil
 import SwiftBuild
-import SWBBuildService
+@testable import SWBBuildService
+import SWBServiceCore
 import SWBTestSupport
 
 @Suite(.skipHostOS(.windows))
 fileprivate struct BuildServiceTests: CoreBasedTests {
+    @Test func sessionCreationFinishingAfterShutdown() async throws {
+        let core = try await getCore()
+        let (input, writer) = try PipeIO.makePipe()
+        let (reader, output) = try PipeIO.makePipe()
+        let pluginManager = await MutablePluginManager(pluginLoadingFilter: { _ in true })
+        let service = await BuildService(inputFD: input, outputFD: output, connectionMode: .inProcess, pluginManager: pluginManager)
+        try service.registerSession(Session(core, "active", cachePath: nil))
+        service.resume()
+        try PipeIO.close(writer)
+        try await service.run()
+        #expect(try await PipeIO.read(from: reader, upTo: 1) == nil)
+        try PipeIO.close(reader)
+
+        // The send pump can shut down the service while a create request awaits its core.
+        #expect(throws: MsgHandlingError.self) {
+            try service.registerSession(Session(core, "late", cachePath: nil))
+        }
+        #expect(service.sessionMap.isEmpty)
+    }
+
     @Test func createXCFramework() async throws {
         do {
             let (result, message) = try await withBuildService { await $0.createXCFramework([], currentWorkingDirectory: Path.root.str, developerPath: nil) }

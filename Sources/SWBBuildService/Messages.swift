@@ -196,8 +196,7 @@ private struct CreateSessionHandler: MessageHandler {
         )
         if let core {
             let session = Session(core, message.name, cachePath: message.cachePath)
-            assert(service.sessionMap[session.UID] == nil)
-            service.sessionMap[session.UID] = session
+            try service.registerSession(session)
             return CreateSessionResponse(sessionID: session.UID, diagnostics: diagnostics)
         } else {
             return CreateSessionResponse(sessionID: nil, diagnostics: diagnostics)
@@ -230,7 +229,7 @@ private struct DeleteSessionHandler: MessageHandler {
         let session = try request.session(for: message)
         await session.dependencyGraphRequestCoordinator.close()
         await session.buildDescriptionManager.waitForBuildDescriptionSerialization()
-        request.buildService.sessionMap.removeValue(forKey: session.UID)
+        request.buildService.unregisterSession(session)
         return VoidResponse()
     }
 }

@@ -51,8 +51,28 @@ private struct CoreCacheKey: Equatable, Hashable {
 ///
 /// This class is designed to be thread safe: clients can send messages from any thread and they will be sent in FIFO order. Note that individual messages are currently always processed in FIFO order non-concurrently. Messages which require non-trivial amounts of time to service should always be split to use an asynchronous reply.
 open class BuildService: Service, @unchecked Sendable {
-    /// The map of registered sessions.
-    var sessionMap = Dictionary<String, Session>()
+    // Message handlers run serially, but a failed write can shut down the service
+    // while a handler is awaiting its core. A nil map permanently ends registration.
+    private let sessionLock = NSLock()
+    private var registeredSessions: [String: Session]? = [:]
+
+    var sessionMap: [String: Session] {
+        sessionLock.withLock { registeredSessions ?? [:] }
+    }
+
+    func registerSession(_ session: Session) throws {
+        try sessionLock.withLock {
+            guard registeredSessions != nil else { throw MsgHandlingError("The build service has shut down.") }
+            assert(registeredSessions?[session.UID] == nil)
+            registeredSessions?[session.UID] = session
+        }
+    }
+
+    func unregisterSession(_ session: Session) {
+        sessionLock.withLock {
+            registeredSessions?[session.UID] = nil
+        }
+    }
 
     private let lastBuildOperationID = SWBMutex<Int>(0)
 
@@ -75,11 +95,11 @@ open class BuildService: Service, @unchecked Sendable {
     }
 
     /// Override shutdown to clear out any active sessions.
-    override open func shutdown(_ error: (any Error)?) {
+    override open func performShutdown(_ error: (any Error)?) {
         // We always explicitly remove all sessions at shutdown, before invoking the leak checking logic.
-        sessionMap.removeAll()
+        sessionLock.withLock { registeredSessions = nil }
 
-        super.shutdown(error)
+        super.performShutdown(error)
     }
 
     /// The most recent modification time of all binaries in SWBBuildService.bundle and its embedded frameworks.
