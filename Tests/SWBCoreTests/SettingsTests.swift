@@ -3295,6 +3295,15 @@ import SWBTestSupport
             #expect(context.sdkRegistry.lookup(iosSparseSDKPath) != nil)
             #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
             #expect(buildRequestContext.getCachedSettings(parameters, target: testTarget) === cached)
+
+            let metadata = iosSparseSDKPath.join("SDKSettings.plist")
+            let permissions: Int = try localFS.getFilePermissions(metadata)
+            try localFS.setFilePermissions(metadata, permissions: 0)
+            if !FileManager.default.isReadableFile(atPath: metadata.str) {
+                #expect(nextSettings().sparseSDKs.isEmpty)
+            }
+            try localFS.setFilePermissions(metadata, permissions: permissions)
+            #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
         }
     }
 

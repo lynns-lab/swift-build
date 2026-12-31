@@ -1022,14 +1022,17 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         }
 
         if let duplicate = sdksByCanonicalName[canonicalName] {
-            delegate.error(path, "SDK '\(canonicalName)' already registered from \(duplicate.path.str)")
-            return nil
-        }
-
-        sdksByCanonicalName[canonicalName] = sdk
-
-        for alias in sdk.aliases {
-            self.sdksByAlias[alias] = (self.sdksByAlias[alias] ?? []) + [sdk]
+            // Different projects may select separate installations by path. Keep the
+            // original name lookup intact and register the other installation by path.
+            guard type == .external else {
+                delegate.error(path, "SDK '\(canonicalName)' already registered from \(duplicate.path.str)")
+                return nil
+            }
+        } else {
+            sdksByCanonicalName[canonicalName] = sdk
+            for alias in sdk.aliases {
+                self.sdksByAlias[alias] = (self.sdksByAlias[alias] ?? []) + [sdk]
+            }
         }
 
         sdksByPath[path] = sdk

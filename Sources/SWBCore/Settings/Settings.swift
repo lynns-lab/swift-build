@@ -2031,9 +2031,9 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
         }
 
         // If we didn't fail due to an ambiguity, and we couldn't find either an SDK or a platform, then emit an error with the last SDKROOT we tried to look up.  (If we don't have an SDKROOT value here then something very strange has gone wrong.)
-        if project != nil && foundAmbiguousErrors.isEmpty {
+        if let project, foundAmbiguousErrors.isEmpty {
             if sdk == nil {
-                errors.append("unable to find sdk '\(sdkroot!)'")
+                errors.append(buildRequestContext.settingsCache.sdkLookupFailure("unable to find sdk '\(sdkroot!)'", at: project.sourceRoot.join(sdkroot)))
             }
             else if platform == nil {
                 errors.append("unable to find platform for sdk '\(sdkroot!)'")
@@ -2063,7 +2063,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                     return sdk
                 }
                 else {
-                    self.warnings.append("can't find additional SDK '\(sparseSDKLookupStr)'")
+                    self.warnings.append(buildRequestContext.settingsCache.sdkLookupFailure("can't find additional SDK '\(sparseSDKLookupStr)'", at: lookupPath))
                 }
             }
 
@@ -3923,7 +3923,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
             if let sdk = try lookupSDK(nameOrPath: runDestination.sdk, basePath: project?.sourceRoot ?? Path.root, activeRunDestination: runDestination) {
                 destinationSDK = sdk
             } else {
-                self.errors.append("unable to resolve run destination SDK: '\(runDestination.sdk)'")
+                self.errors.append(buildRequestContext.settingsCache.sdkLookupFailure("unable to resolve run destination SDK: '\(runDestination.sdk)'", at: (project?.sourceRoot ?? Path.root).join(runDestination.sdk)))
                 return
             }
         } catch let error as AmbiguousSDKLookupError {

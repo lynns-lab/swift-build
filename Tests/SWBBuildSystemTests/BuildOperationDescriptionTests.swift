@@ -509,14 +509,14 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)"]),
             ], targets: [
                 TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
-                    TestBuildConfiguration("Debug", buildSettings: ["OTHER_LDFLAGS": "-framework Foundation", "CODE_SIGNING_ALLOWED": "NO"]),
+                    TestBuildConfiguration("Debug", buildSettings: ["SDKROOT": sdk.str, "OTHER_LDFLAGS": "-framework Foundation", "CODE_SIGNING_ALLOWED": "NO"]),
                 ]),
                 TestStandardTarget("Candidate", type: .staticLibrary, buildConfigurations: [
                     TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": sdk.str]),
                 ], productReferenceName: "lib$(PRODUCT_NAME).a"),
             ])
             let tester = try await BuildOperationTester(getCore(), TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
-            let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS)
+            let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS, commandLineOverrides: ["SDKROOT": "macosx"])
             func request(_ target: Target) -> BuildRequest {
                 BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: target)], continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
             }
@@ -525,8 +525,7 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 results.checkNoDiagnostics()
             }
             try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[1])) { results in
-                results.checkError(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
-                results.checkWarning(.contains("can't find additional SDK"))
+                results.checkWarning(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
                 results.checkNoDiagnostics()
             }
         }

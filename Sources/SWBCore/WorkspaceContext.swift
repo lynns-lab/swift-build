@@ -187,21 +187,26 @@ fileprivate extension SWBUtil.UserDefaults {
 // - Discovers (and caches) new SDKs on demand
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     private let registries: [SDKRegistry]
-    private let pathInputs = Registry<Path, FilesSignature>()
-    private let overridingSDKInputs: Set<FilesSignature>
+    private let pathInputs = Registry<Path, String>()
+    private let overridingSDKInputs: Set<String>
 
-    private static func signature(at path: Path) -> FilesSignature {
-        var inputs = SDK.inputSignaturePaths(at: path)
-        if let resolved = try? localFS.realpath(path), resolved != path {
-            // A symlink can switch SDKs even when both use the same metadata files.
-            inputs.append(resolved.join("SDKSettings.plist"))
+    private static func signature(at path: Path) -> String {
+        let inputs = SDK.inputSignaturePaths(at: path)
+        let hash = InsecureHashContext()
+        hash.add(string: FilesSignature(inputs).hexString)
+        // Permissions and symlink destinations can change without changing the files' timestamps.
+        for input in inputs {
+            hash.add(number: UInt8(FileManager.default.isReadableFile(atPath: input.str) ? 1 : 0))
         }
-        return FilesSignature(inputs)
+        if let resolved = try? localFS.realpath(path) {
+            hash.add(string: resolved.str)
+        }
+        return hash.signature.asString
     }
 
     // Overriding SDKs can affect settings for another platform through
     // CORRESPONDING_DEVICE_SDK_DIR and CORRESPONDING_SIMULATOR_SDK_DIR.
-    private static func overridingSDKInputs(in directory: Path?) -> Set<FilesSignature> {
+    private static func overridingSDKInputs(in directory: Path?) -> Set<String> {
         guard let directory, let contents = try? localFS.listdir(directory) else { return [] }
         return Set(contents.filter { $0.hasSuffix(".sdk") }.map { signature(at: directory.join($0)) })
     }
@@ -221,7 +226,7 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
 
     func inputSignatures(for paths: Set<Path>) -> [String]? {
         let inputs = overridingSDKInputs.union(paths.compactMap { pathInputs[$0] })
-        return inputs.isEmpty ? nil : inputs.map(\.hexString).sorted()
+        return inputs.isEmpty ? nil : inputs.sorted()
     }
 
     @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?) {

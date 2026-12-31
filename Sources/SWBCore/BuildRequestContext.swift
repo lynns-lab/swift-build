@@ -24,7 +24,7 @@ public final class BuildRequestContext: Sendable {
     private let cachedSettings = LazyCache { (context: BuildRequestContext) in
         context.workspaceContext.settingsCache(validatingSDKs: true)
     }
-    private var settingsCache: WorkspaceSettingsCache { cachedSettings.getValue(self) }
+    var settingsCache: WorkspaceSettingsCache { cachedSettings.getValue(self) }
     var sdkRegistry: WorkspaceContextSDKRegistry { settingsCache.sdkRegistry }
 
     public init(workspaceContext: WorkspaceContext) {
@@ -42,9 +42,7 @@ public final class BuildRequestContext: Sendable {
         sdkRegistry.inputSignatures(for: sdkInputPaths.withLock { $0 })
     }
 
-    package func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
-        settingsCache.sdkDiagnostics(for: settings)
-    }
+    package var overridingSDKDiagnostics: [Diagnostic] { settingsCache.overridingSDKDiagnostics }
 
     private let filesSignatureCache = Registry<[Path], Lazy<FilesSignature>>()
 

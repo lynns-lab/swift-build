@@ -17,7 +17,7 @@ final class WorkspaceSettingsCache: Sendable {
     unowned private let workspaceContext: WorkspaceContext
     let sdkRegistry: WorkspaceContextSDKRegistry
     private let sdkDiagnostics = DiagnosticsEngine()
-    private let overridingSDKDiagnostics: [Diagnostic]
+    let overridingSDKDiagnostics: [Diagnostic]
     private let macroConfigFileLoader: MacroConfigFileLoader
 
     init(workspaceContext: WorkspaceContext, overridingSDKsDir: Path?) {
@@ -31,19 +31,14 @@ final class WorkspaceSettingsCache: Sendable {
         overridingSDKDiagnostics = sdkDiagnostics.diagnostics
     }
 
-    func sdkDiagnostics(for settings: some Sequence<Settings>) -> [Diagnostic] {
+    // Settings decide whether a failed lookup matters. A project SDK can be overridden
+    // and an unavailable additional SDK is a warning.
+    func sdkLookupFailure(_ message: String, at path: Path) -> String {
         let external = sdkDiagnostics.diagnostics.dropFirst(overridingSDKDiagnostics.count)
-        guard !external.isEmpty else { return overridingSDKDiagnostics }
-
-        // Implicit dependency resolution evaluates settings for targets outside the final graph.
-        let paths = Set(settings.flatMap(\.sdkInputPaths))
-        var diagnostics = OrderedSet(overridingSDKDiagnostics)
-        for diagnostic in external {
-            if case .path(let path, _) = diagnostic.location, paths.contains(path) {
-                diagnostics.append(diagnostic)
-            }
+        if let diagnostic = external.last(where: { $0.behavior == .error && $0.location == .path(path) }) {
+            return "\(message) (\(diagnostic.data.description))"
         }
-        return diagnostics.elements
+        return message
     }
 
     struct MacroConfigCacheKey: Equatable, Hashable {

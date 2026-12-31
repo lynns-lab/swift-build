@@ -400,7 +400,10 @@ import SWBProtocol
                 await TaskGroup<Void>.concurrentPerform(iterations: 16, maximumParallelism: 16) { _ in
                     #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
                 }
-                #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.canonicalName == "external1.0")
+                let other = externalSDKsDirPath.join("other.sdk")
+                try await writeSDK(name: other.basename, parentDir: externalSDKsDirPath, settings: ["CanonicalName": "external1.0"])
+                #expect(registry.lookup(other)?.path == other)
+                #expect(registry.lookup(externalSDKsDirPath.join("external.sdk"))?.path.basename == "external.sdk")
 
                 #expect(delegate.errors == [])
                 #expect(delegate.warnings == [])
