@@ -44,25 +44,25 @@ struct Command: Sendable {
             guard let first = arguments.first else {
                 throw SpecError(description: "internal error: empty command")
             }
-            var subprocessEnvironment = Environment.inherit
-            if !environment.isEmpty {
-                var updates: [Environment.Key: String?] = [:]
-                for (key, value) in environment {
-                    guard let key = Environment.Key(rawValue: key) else {
-                        throw SpecError(description: "invalid environment variable name '\(key)'")
-                    }
-                    // Subprocess includes the entire value in its validation error.
-                    if let value, value.utf8.contains(0) {
-                        throw SpecError(description: "environment variable '\(key)' contains a null byte")
-                    }
-                    updates.updateValue(value, forKey: key)
+            // Host SwiftPM can also use these overrides to locate its plug-ins.
+            var updates: [Environment.Key: String?] = [
+                "SWBBUILDSERVICE_PATH": nil, "XCBBUILDSERVICE_PATH": nil,
+                "SWBBUILDSERVICE_BUNDLE_PATH": nil, "XCBBUILDSERVICE_BUNDLE_PATH": nil,
+            ]
+            for (key, value) in environment {
+                guard let key = Environment.Key(rawValue: key) else {
+                    throw SpecError(description: "invalid environment variable name '\(key)'")
                 }
-                subprocessEnvironment = subprocessEnvironment.updating(updates)
+                // Subprocess includes the entire value in its validation error.
+                if let value, value.utf8.contains(0) {
+                    throw SpecError(description: "environment variable '\(key)' contains a null byte")
+                }
+                updates.updateValue(value, forKey: key)
             }
             return Configuration(
                 executable: first.hasPrefix("/") ? .path(FilePath(first)) : .name(first),
                 arguments: Arguments(Array(arguments.dropFirst())),
-                environment: subprocessEnvironment,
+                environment: .inherit.updating(updates),
                 workingDirectory: directory.map { FilePath($0.path) }
             )
         }
