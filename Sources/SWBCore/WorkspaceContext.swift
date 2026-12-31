@@ -187,6 +187,8 @@ fileprivate extension SWBUtil.UserDefaults {
 // - Discovers (and caches) new SDKs on demand
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     private let registries: [SDKRegistry]
+    private let externalRegistry: SDKRegistry
+    fileprivate var externalSDKPaths: [Path] { externalRegistry.externalSDKPaths }
     private let pathInputs = Registry<Path, String>()
     private let overridingSDKInputs: Set<String>
 
@@ -244,8 +246,8 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         result.append(coreSDKRegistry)
 
         // 3. Discovered external SDKs.  This is the only registry which is allowed to add new SDKs (by path) after it's created.
-        let registry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
-        result.append(registry)
+        externalRegistry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
+        result.append(externalRegistry)
 
         registries = result
     }
@@ -278,7 +280,7 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
                 recordLookup(path, recording: recording)
                 return registry.lookup(path)
             }
-            if let sdk, registry.type == .external {
+            if let sdk, registry === externalRegistry {
                 recording(sdk.path)
             }
             return sdk
@@ -349,6 +351,12 @@ public final class WorkspaceContext: Sendable {
                 return cache
             }
             let newCache = WorkspaceSettingsCache(workspaceContext: self, overridingSDKsDir: overridingSDKsDir)
+            // A target may refer by name to an SDK discovered by path in an earlier request.
+            if let cache {
+                for path in cache.sdkRegistry.externalSDKPaths {
+                    _ = newCache.sdkRegistry.lookup(path)
+                }
+            }
             cache = newCache
             return newCache
         }

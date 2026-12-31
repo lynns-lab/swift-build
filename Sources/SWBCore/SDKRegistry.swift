@@ -582,14 +582,17 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     internal let hostOperatingSystem: OperatingSystem
 
     /// The type of the SDK registry.
-    let type: SDKRegistryType
+    private let type: SDKRegistryType
 
     /// The delegate.
     private let delegate: any SDKRegistryDelegate
 
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
-    private let externalRegistrationLock = SWBMutex<Void>(())
+
+    // Preserve first registration for name lookup when the workspace changes SDK snapshots.
+    private let externalRegistrations = SWBMutex<OrderedSet<Path>>([])
+    var externalSDKPaths: [Path] { externalRegistrations.withLock { $0.elements } }
 
     /// The map of SDKs by alias.
     private let sdksByAlias = Registry<String, [SDK]>()
@@ -1184,8 +1187,12 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         guard path.fileSuffix == ".sdk" else { return nil }
 
         // The name, alias and path registries must agree when targets discover an SDK concurrently.
-        return externalRegistrationLock.withLock { _ in
-            sdksByPath[pathResolved] ?? registerSDK(path, pathResolved, nil, delegate.namespace)
+        return externalRegistrations.withLock { paths in
+            if let sdk = sdksByPath[pathResolved] { return sdk }
+            // A failed parse belongs to this SDK snapshot too. Do not repeatedly parse
+            // a broken SDK and emit the same diagnostic for every target.
+            guard paths.append(path).inserted else { return nil }
+            return registerSDK(path, pathResolved, nil, delegate.namespace)
         }
     }
 

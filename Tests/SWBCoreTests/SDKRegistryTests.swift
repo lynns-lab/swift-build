@@ -407,6 +407,14 @@ import SWBProtocol
 
                 #expect(delegate.errors == [])
                 #expect(delegate.warnings == [])
+
+                let broken = externalSDKsDirPath.join("broken.sdk")
+                try localFS.createDirectory(broken)
+                try localFS.write(broken.join("SDKSettings.plist"), contents: "<broken>")
+                for _ in 0..<16 {
+                    #expect(registry.lookup(broken) == nil)
+                }
+                #expect(delegate.errors.count == 1)
             }
         }
     }

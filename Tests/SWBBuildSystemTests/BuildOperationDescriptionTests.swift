@@ -572,6 +572,12 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                     #expect(results.buildDescriptionInfo.source == .new)
                     results.checkNoDiagnostics()
                 }
+                let unrelated = tmp.join("Unrelated-\(path.basename)")
+                try await writeSDK(name: unrelated.basename, parentDir: tmp, settings: ["CanonicalName": "unrelated1.0"])
+                #expect(context.sdkRegistry.lookup(unrelated) != nil)
+                try localFS.write(unrelated.join("SDKSettings.json"), contents: "{}")
+                let refreshed = BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0])
+                #expect(refreshed.sparseSDKs.map(\.path) == [path])
             }
         }
     }

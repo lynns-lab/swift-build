@@ -16,7 +16,7 @@ import SWBMacro
 final class WorkspaceSettingsCache: Sendable {
     unowned private let workspaceContext: WorkspaceContext
     let sdkRegistry: WorkspaceContextSDKRegistry
-    private let sdkDiagnostics = DiagnosticsEngine()
+    private let externalDiagnostics = Registry<Path, [Diagnostic]>()
     let overridingSDKDiagnostics: [Diagnostic]
     private let macroConfigFileLoader: MacroConfigFileLoader
 
@@ -25,27 +25,28 @@ final class WorkspaceSettingsCache: Sendable {
         self.macroConfigFileLoader = workspaceContext.macroConfigFileLoader
 
         // The core's diagnostics engine is frozen after initialization.
+        let sdkDiagnostics = DiagnosticsEngine()
         let delegate = CoreRegistryDelegate(core: workspaceContext.core, diagnosticsEngine: .init(sdkDiagnostics))
         self.sdkRegistry = WorkspaceContextSDKRegistry(coreSDKRegistry: workspaceContext.core.sdkRegistry, delegate: delegate, userNamespace: workspaceContext.workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
         // Overrides load synchronously. Only the external registry can emit diagnostics later.
         overridingSDKDiagnostics = sdkDiagnostics.diagnostics
+        sdkDiagnostics.addHandler { [externalDiagnostics] diagnostic in
+            guard case .path(let path, _) = diagnostic.location else { return }
+            externalDiagnostics.update(path, update: { $0 + [diagnostic] }, default: { [] })
+        }
     }
 
     // Settings decide whether a failed lookup matters. A project SDK can be overridden
     // and an unavailable additional SDK is a warning.
     func sdkLookupFailure(_ message: String, at path: Path) -> String {
-        let external = sdkDiagnostics.diagnostics.dropFirst(overridingSDKDiagnostics.count)
-        if let diagnostic = external.last(where: { $0.behavior == .error && $0.location == .path(path) }) {
+        if let diagnostic = externalDiagnostics[path]?.last(where: { $0.behavior == .error }) {
             return "\(message) (\(diagnostic.data.description))"
         }
         return message
     }
 
     func externalSDKWarnings(for paths: [Path]) -> [Diagnostic] {
-        sdkDiagnostics.diagnostics.dropFirst(overridingSDKDiagnostics.count).filter { diagnostic in
-            guard diagnostic.behavior == .warning, case .path(let path, _) = diagnostic.location else { return false }
-            return paths.contains(path)
-        }
+        paths.flatMap { externalDiagnostics[$0] ?? [] }.filter { $0.behavior == .warning }
     }
 
     struct MacroConfigCacheKey: Equatable, Hashable {
