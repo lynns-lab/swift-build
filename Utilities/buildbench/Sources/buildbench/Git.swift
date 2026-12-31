@@ -13,6 +13,16 @@
 import Foundation
 
 enum Git {
+    static func displayURL(_ url: String) -> String {
+        guard url.contains("://") else { return url }
+        guard var components = URLComponents(string: url), components.scheme != nil else { return "<redacted URL>" }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.string ?? "<redacted URL>"
+    }
+
     static func checkout(url: String, revision: String, into directory: URL, submodules: Bool, log: URL?) async throws -> String {
         try FileManager.default.makeDirectory(directory.deletingLastPathComponent())
         try await Command(arguments: ["git", "clone", "--no-checkout", "--", url, directory.path], environment: nonInteractive).checked(log: log)
@@ -22,7 +32,7 @@ enum Git {
             resolved = await resolveCommit(candidate, in: directory)
         }
         guard let commit = resolved else {
-            throw SpecError(description: "unable to resolve revision '\(revision)' in \(url)")
+            throw SpecError(description: "unable to resolve revision '\(revision)' in \(displayURL(url))")
         }
 
         try await git(directory, "checkout", "--detach", commit).checked(log: log)

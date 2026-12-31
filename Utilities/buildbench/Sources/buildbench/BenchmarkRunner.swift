@@ -77,7 +77,7 @@ struct BenchmarkRunner {
 
             // prepareCommand may edit files. Each side starts from the same commit and keeps its own edits across rounds.
             let revision = result.revision ?? spec.repository.revision
-            print("    Checking out \(spec.repository.url) @ \(revision)")
+            print("    Checking out \(Git.displayURL(spec.repository.url)) @ \(revision)")
             result.revision = try await Git.checkout(
                 url: spec.repository.url,
                 revision: revision,

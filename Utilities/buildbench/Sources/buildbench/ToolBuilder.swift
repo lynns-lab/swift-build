@@ -70,7 +70,7 @@ struct ToolBuilder {
     func buildSwiftPM(url: String, revision: String) async throws -> (binDirectory: URL, revision: String) {
         try FileManager.default.makeDirectory(logDirectory)
         let checkout = swiftPMCheckout
-        print("==> Checking out SwiftPM\(label) \(revision) from \(url)")
+        print("==> Checking out SwiftPM\(label) \(revision) from \(Git.displayURL(url))")
         let commit = try await Git.checkout(url: url, revision: revision, into: checkout, submodules: false, log: log("checkout-swiftpm"))
         print("    \(commit)")
 

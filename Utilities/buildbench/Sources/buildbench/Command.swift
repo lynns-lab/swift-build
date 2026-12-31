@@ -34,7 +34,7 @@ struct Command: Sendable {
     }
 
     var displayString: String {
-        arguments.map { arg in
+        arguments.map(Git.displayURL).map { arg in
             arg.isEmpty || arg.contains(where: { " \"'$\\".contains($0) }) ? "'\(arg.replacingOccurrences(of: "'", with: "'\\''"))'" : arg
         }.joined(separator: " ")
     }
@@ -50,6 +50,10 @@ struct Command: Sendable {
                 for (key, value) in environment {
                     guard let key = Environment.Key(rawValue: key) else {
                         throw SpecError(description: "invalid environment variable name '\(key)'")
+                    }
+                    // Subprocess includes the entire value in its validation error.
+                    if let value, value.utf8.contains(0) {
+                        throw SpecError(description: "environment variable '\(key)' contains a null byte")
                     }
                     updates.updateValue(value, forKey: key)
                 }

@@ -101,6 +101,7 @@ struct BuildBench: AsyncParsableCommand {
         for (index, spec) in specs.enumerated() {
             let directory = scratchDirectory.appending("benchmarks").appending("\(index)-\(spec.name)")
             var result = BenchmarkResult(name: spec.name, spec: spec)
+            result.spec.repository.url = Git.displayURL(spec.repository.url)
             result.spec.environment = spec.environment.mapValues { _ in "<redacted>" }
             do {
                 try await BenchmarkRunner(spec: spec, tools: tools, baselineTools: baselineTools, workDirectory: directory, verbose: verbose).run(into: &result)
@@ -132,7 +133,7 @@ struct BuildBench: AsyncParsableCommand {
         if specs.contains(where: { $0.buildSystem == .swiftpm }) {
             let swiftpm = try await builder.buildSwiftPM(url: swiftpmURL, revision: results.swiftpm?.revision ?? swiftpmRevision)
             tools.swiftpmBinDirectory = swiftpm.binDirectory
-            results.swiftpm = .init(location: swiftpmURL, revision: swiftpm.revision)
+            results.swiftpm = .init(location: Git.displayURL(swiftpmURL), revision: swiftpm.revision)
         }
         return tools
     }

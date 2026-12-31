@@ -14,6 +14,11 @@ import Foundation
 import Testing
 @testable import buildbench
 
+@Test func checkoutDescriptionOmitsCredentials() {
+    let command = Command(arguments: ["git", "clone", "https://user:pass@example.com/path.git?token=value"])
+    #expect(command.displayString == "git clone https://example.com/path.git")
+}
+
 @Test func commandFailureReportsLogLocationWithoutCopyingProcessOutput() throws {
     let log = FileManager.default.temporaryDirectory.appending(UUID().uuidString)
     try "private diagnostic".write(to: log, atomically: true, encoding: .utf8)
