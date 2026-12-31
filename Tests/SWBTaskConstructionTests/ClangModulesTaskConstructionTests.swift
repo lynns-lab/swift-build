@@ -87,7 +87,7 @@ fileprivate struct ClangModulesTaskConstructionTests: CoreBasedTests {
             let testProject = try await TestProject(
                 "aProject",
                 sourceRoot: tmpDir,
-                groupTree: TestGroup("SomeFiles", children: [TestFile("a.c")]),
+                groupTree: TestGroup("SomeFiles", children: [TestFile("a.c"), TestFile("Prefix.pch")]),
                 buildConfigurations: [
                     TestBuildConfiguration(
                         "Debug",
@@ -96,6 +96,8 @@ fileprivate struct ClangModulesTaskConstructionTests: CoreBasedTests {
                             "PRODUCT_NAME": "$(TARGET_NAME)",
                             "CLANG_ENABLE_MODULES": "YES",
                             "CLANG_ENABLE_EXPLICIT_MODULES": explicitModules ? "YES" : "NO",
+                            "GCC_PRECOMPILE_PREFIX_HEADER": "YES",
+                            "GCC_PREFIX_HEADER": "Prefix.pch",
                             "CC": clangCompilerPath.str,
                         ]),
                 ],
@@ -111,7 +113,13 @@ fileprivate struct ClangModulesTaskConstructionTests: CoreBasedTests {
                 try results.checkTask(.matchRuleType("CompileC"), .matchRuleItemBasename("a.o")) { task in
                     #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
                 }
+                results.checkTask(.matchRuleType("ProcessPCH")) { task in
+                    #expect(task.execTask.additionalSignatureData.contains("SDK:\(sdk.inputsSignature)"))
+                }
                 if explicitModules {
+                    results.checkTask(.matchRuleType("ScanDependencies"), .matchRuleItemBasename("Prefix.pch")) { task in
+                        #expect(task.execTask.additionalSignatureData.contains("SDK:\(sdk.inputsSignature)"))
+                    }
                     try results.checkTask(.matchRuleType("ScanDependencies"), .matchRuleItemBasename("a.o")) { task in
                         #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
                         let payload = try #require((task.execTask.payload as? ClangTaskPayload)?.explicitModulesPayload)

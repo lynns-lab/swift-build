@@ -198,6 +198,14 @@ import SWBProtocol
             #expect(beforeVersionChange != FilesSignature(inputs))
             #expect(try apple.sharedSwiftPlanSignature(for: FilesSignature(inputs).hexString, sparseSDKs: [other]) != withSparseSDK)
 
+            let unreadable = other.path.join("SDKSettings.json")
+            try localFS.createDirectory(unreadable)
+            #expect {
+                try apple.sharedSwiftPlanSignature(for: FilesSignature(inputs).hexString, sparseSDKs: [other])
+            } throws: { error in
+                String(describing: error).contains(unreadable.str)
+            }
+
             #expect(delegate.errors == [])
         }
     }

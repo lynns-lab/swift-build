@@ -599,9 +599,9 @@ public class ClangCompilerSpec : CompilerSpec, SpecIdentifierType, GCCCompatible
         /// Cache of constant flags, keyed by the scope and input file type.
         private let constantFlagsCache = Registry<ConstantFlagsKey, ConstantFlags>()
 
-        // Clang can share one PCM between targets with different sparse SDKs. Module tasks
-        // track headers outside the base SDK directly. Scans and compiles track both SDK kinds.
-        let moduleSDKInputsSignature = LazyCache<any CommandProducer, String> { producer in
+        // PCMs and precompiled headers can be shared by clients with different sparse SDKs.
+        // Both track headers outside the base SDK directly, so their signature must be independent of which client plans them first.
+        let sharedSDKInputsSignature = LazyCache<any CommandProducer, String> { producer in
             producer.sparseSDKs.isEmpty ? producer.sdkInputsSignature : (producer.sdk?.inputsSignature ?? "")
         }
 
@@ -1090,7 +1090,7 @@ public class ClangCompilerSpec : CompilerSpec, SpecIdentifierType, GCCCompatible
                     verifyingModule: verifyingModule(cbc),
                     shouldGenerateReproducerForErrors: cbc.scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_ENABLE_REPRODUCER_FOR_ERRORS),
                     reproducerOutputPath: cbc.scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_REPRODUCER_OUTPUT_PATH).nilIfEmpty,
-                    sdkInputsSignature: cbc.producer.getSpecDataCache(self, cacheType: DataCache.self).moduleSDKInputsSignature.getValue(cbc.producer)
+                    sdkInputsSignature: cbc.producer.getSpecDataCache(self, cacheType: DataCache.self).sharedSDKInputsSignature.getValue(cbc.producer)
                 )
                 let explicitModulesSignatureData = cachedBuild ? "cached" : nil
 
@@ -1841,8 +1841,7 @@ public class ClangCompilerSpec : CompilerSpec, SpecIdentifierType, GCCCompatible
         } else {
             additionalSignatureData = ""
         }
-        // The command line doesn't change when an SDK is updated in place, and the SDK's files aren't tracked as dependencies, so the SDK's metadata is part of the signature to rerun the task.
-        additionalSignatureData += "|SDK:\(cbc.producer.sdkInputsSignature)"
+        additionalSignatureData += "|SDK:\(dataCache.sharedSDKInputsSignature.getValue(cbc.producer))"
         if let explicitModulesSignatureData {
             additionalSignatureData += "|\(explicitModulesSignatureData)"
         }

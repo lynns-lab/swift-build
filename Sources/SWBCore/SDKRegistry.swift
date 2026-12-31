@@ -138,6 +138,8 @@ public final class SDK: Sendable {
                     hash.add(bytes: contents.bytes)
                 } catch let error as POSIXError where error.code == ENOENT {
                     hash.add(number: Int64(-1))
+                } catch {
+                    throw StubError.error("Could not read SDK metadata for Swift plan caching at '\(path.str)': \(error)")
                 }
             }
             return hash.signature.asString

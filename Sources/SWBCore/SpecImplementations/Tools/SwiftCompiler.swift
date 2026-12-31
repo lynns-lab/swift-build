@@ -2607,7 +2607,7 @@ public final class SwiftCompilerSpec : CompilerSpec, SpecIdentifierType, SwiftDi
                     sdkInputsSignature = try sdk.sharedSwiftPlanSignature(for: cbc.producer.sdkInputsSignature, sparseSDKs: cbc.producer.sparseSDKs)
                     explicitModuleSDKInputsSignature = hasSparseModuleClients ? try sdk.sharedSwiftPlanSignature(for: sdk.inputsSignature) : nil
                 } catch {
-                    delegate.error("Could not read SDK metadata for Swift plan caching at '\(sdk.path.str)': \(error)")
+                    delegate.error(error)
                     return nil
                 }
             } else {
