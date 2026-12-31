@@ -405,6 +405,10 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
     public let dependencyFilteringRootPath: Path?
     /// A signature of the SDK's metadata files, so that updating an SDK in place reruns the planning and the jobs even though their command lines don't change.
     public let sdkInputsSignature: String
+
+    /// Explicit modules can be shared by targets with different sparse SDKs. Their
+    /// dependencies outside the base SDK are tracked directly.
+    package let explicitModuleSDKInputsSignature: String?
     public let scannerDiagnosticsOutputPath: Path?
     public let diagnosticAttachmentInfo: LibclangDiagnosticAttachmentInfo?
     /// If set, the CASFS root for the scanner gets ingested before each planning of the driver.
@@ -418,7 +422,7 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
     public let verifyScannerDependencies: Bool
     public let casOptions: CASOptions?
 
-    @_spi(Testing) public init(uniqueID: String, compilerLocation: LibSwiftDriver.CompilerLocation, compilerVersion: String, moduleName: String, outputPrefix: String, tempDirPath: Path, explicitModulesTempDirPath: Path, variant: String, slice: String, cohortArchitectures: [String], eagerCompilationEnabled: Bool, explicitModulesEnabled: Bool, commandLine: [String], ruleInfo: [String], isUsingWholeModuleOptimization: Bool, casOptions: CASOptions?, enablePrescanCaching: Bool, reportRequiredTargetDependencies: BooleanWarningLevel, linkerResponseFilePath: Path?, linkerResponseFileFormat: ResponseFileFormat, dependencyFilteringRootPath: Path?, sdkInputsSignature: String, verifyScannerDependencies: Bool, scannerDiagnosticsOutputPath: Path?, diagnosticAttachmentInfo: LibclangDiagnosticAttachmentInfo?, casFSIngestion: SwiftCASFSIngestionInfo?) {
+    @_spi(Testing) public init(uniqueID: String, compilerLocation: LibSwiftDriver.CompilerLocation, compilerVersion: String, moduleName: String, outputPrefix: String, tempDirPath: Path, explicitModulesTempDirPath: Path, variant: String, slice: String, cohortArchitectures: [String], eagerCompilationEnabled: Bool, explicitModulesEnabled: Bool, commandLine: [String], ruleInfo: [String], isUsingWholeModuleOptimization: Bool, casOptions: CASOptions?, enablePrescanCaching: Bool, reportRequiredTargetDependencies: BooleanWarningLevel, linkerResponseFilePath: Path?, linkerResponseFileFormat: ResponseFileFormat, dependencyFilteringRootPath: Path?, sdkInputsSignature: String, explicitModuleSDKInputsSignature: String? = nil, verifyScannerDependencies: Bool, scannerDiagnosticsOutputPath: Path?, diagnosticAttachmentInfo: LibclangDiagnosticAttachmentInfo?, casFSIngestion: SwiftCASFSIngestionInfo?) {
         self.uniqueID = uniqueID
         self.compilerLocation = compilerLocation
         self.compilerVersion = compilerVersion
@@ -441,6 +445,7 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
         self.linkerResponseFileFormat = linkerResponseFileFormat
         self.dependencyFilteringRootPath = dependencyFilteringRootPath
         self.sdkInputsSignature = sdkInputsSignature
+        self.explicitModuleSDKInputsSignature = explicitModuleSDKInputsSignature
         self.verifyScannerDependencies = verifyScannerDependencies
         self.scannerDiagnosticsOutputPath = scannerDiagnosticsOutputPath
         self.diagnosticAttachmentInfo = diagnosticAttachmentInfo
@@ -448,7 +453,7 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
     }
 
     public init(from deserializer: any Deserializer) throws {
-        try deserializer.beginAggregate(26)
+        try deserializer.beginAggregate(27)
         self.uniqueID = try deserializer.deserialize()
         self.compilerLocation = try deserializer.deserialize()
         self.compilerVersion = try deserializer.deserialize()
@@ -471,6 +476,7 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
         self.linkerResponseFileFormat = try deserializer.deserialize()
         self.dependencyFilteringRootPath = try deserializer.deserialize()
         self.sdkInputsSignature = try deserializer.deserialize()
+        self.explicitModuleSDKInputsSignature = try deserializer.deserialize()
         self.verifyScannerDependencies = try deserializer.deserialize()
         self.scannerDiagnosticsOutputPath = try deserializer.deserialize()
         self.diagnosticAttachmentInfo = try deserializer.deserialize()
@@ -478,7 +484,7 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
     }
 
     public func serialize<T>(to serializer: T) where T : Serializer {
-        serializer.serializeAggregate(26) {
+        serializer.serializeAggregate(27) {
             serializer.serialize(self.uniqueID)
             serializer.serialize(self.compilerLocation)
             serializer.serialize(self.compilerVersion)
@@ -501,6 +507,7 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
             serializer.serialize(self.linkerResponseFileFormat)
             serializer.serialize(self.dependencyFilteringRootPath)
             serializer.serialize(self.sdkInputsSignature)
+            serializer.serialize(self.explicitModuleSDKInputsSignature)
             serializer.serialize(self.verifyScannerDependencies)
             serializer.serialize(self.scannerDiagnosticsOutputPath)
             serializer.serialize(self.diagnosticAttachmentInfo)
@@ -525,10 +532,11 @@ public struct SwiftDriverPayload: Serializable, TaskPayload, Encodable {
             }
         }
         let serializer = MsgPackSerializer()
-        serializer.serializeAggregate(11) {
+        serializer.serializeAggregate(12) {
             // A different compiler may plan the build differently.
             serializer.serialize(self.compilerVersion)
             serializer.serialize(self.sdkInputsSignature)
+            serializer.serialize(self.explicitModuleSDKInputsSignature)
             serializer.serialize(self.moduleName)
             serializer.serialize(self.outputPrefix)
             serializer.serialize(self.variant)
@@ -2592,18 +2600,22 @@ public final class SwiftCompilerSpec : CompilerSpec, SpecIdentifierType, SwiftDi
             let diagnosticAttachmentInfo = LibclangDiagnosticAttachmentInfo.attachmentInfo(scope: scope)
 
             let sdkInputsSignature: String
+            let explicitModuleSDKInputsSignature: String?
+            let hasSparseModuleClients = explicitModuleBuildEnabled && !cbc.producer.sparseSDKs.isEmpty
             if enablePrescanCaching, casOptions?.hasRemoteCache == true, let sdk = cbc.producer.sdk {
                 do {
-                    sdkInputsSignature = try sdk.sharedSwiftPlanSignature(for: cbc.producer.sdkInputsSignature)
+                    sdkInputsSignature = try sdk.sharedSwiftPlanSignature(for: cbc.producer.sdkInputsSignature, sparseSDKs: cbc.producer.sparseSDKs)
+                    explicitModuleSDKInputsSignature = hasSparseModuleClients ? try sdk.sharedSwiftPlanSignature(for: sdk.inputsSignature) : nil
                 } catch {
-                    delegate.error("Could not read SDK metadata for Swift plan caching at '\(sdk.path.str)': \(error)")
+                    delegate.error(error)
                     return nil
                 }
             } else {
                 sdkInputsSignature = cbc.producer.sdkInputsSignature
+                explicitModuleSDKInputsSignature = hasSparseModuleClients ? (cbc.producer.sdk?.inputsSignature ?? "") : nil
             }
 
-            return SwiftDriverPayload(uniqueID: uniqueID, compilerLocation: compilerLocation, compilerVersion: toolSpecInfo.swiftTag, moduleName: scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME), outputPrefix: scope.evaluate(BuiltinMacros.TARGET_NAME) + compilationMode.moduleBaseNameSuffix, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, variant: variant, slice: slice, cohortArchitectures: cohortArchs, eagerCompilationEnabled: eagerCompilationEnabled(args: args, scope: scope, compilationMode: compilationMode, isUsingWholeModuleOptimization: isUsingWholeModuleOptimization), explicitModulesEnabled: explicitModuleBuildEnabled, commandLine: commandLine, ruleInfo: ruleInfo, isUsingWholeModuleOptimization: isUsingWholeModuleOptimization, casOptions: casOptions, enablePrescanCaching: enablePrescanCaching, reportRequiredTargetDependencies: scope.evaluate(BuiltinMacros.DIAGNOSE_MISSING_TARGET_DEPENDENCIES), linkerResponseFilePath: linkerResponseFilePath, linkerResponseFileFormat: cbc.scope.evaluate(BuiltinMacros.LINKER_RESPONSE_FILE_FORMAT), dependencyFilteringRootPath: cbc.producer.sdk?.path, sdkInputsSignature: sdkInputsSignature, verifyScannerDependencies: verifyScannerDependencies, scannerDiagnosticsOutputPath: scannerDiagnosticsOutputPath, diagnosticAttachmentInfo: diagnosticAttachmentInfo, casFSIngestion: casFSIngestion)
+            return SwiftDriverPayload(uniqueID: uniqueID, compilerLocation: compilerLocation, compilerVersion: toolSpecInfo.swiftTag, moduleName: scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME), outputPrefix: scope.evaluate(BuiltinMacros.TARGET_NAME) + compilationMode.moduleBaseNameSuffix, tempDirPath: tempDirPath, explicitModulesTempDirPath: explicitModulesTempDirPath, variant: variant, slice: slice, cohortArchitectures: cohortArchs, eagerCompilationEnabled: eagerCompilationEnabled(args: args, scope: scope, compilationMode: compilationMode, isUsingWholeModuleOptimization: isUsingWholeModuleOptimization), explicitModulesEnabled: explicitModuleBuildEnabled, commandLine: commandLine, ruleInfo: ruleInfo, isUsingWholeModuleOptimization: isUsingWholeModuleOptimization, casOptions: casOptions, enablePrescanCaching: enablePrescanCaching, reportRequiredTargetDependencies: scope.evaluate(BuiltinMacros.DIAGNOSE_MISSING_TARGET_DEPENDENCIES), linkerResponseFilePath: linkerResponseFilePath, linkerResponseFileFormat: cbc.scope.evaluate(BuiltinMacros.LINKER_RESPONSE_FILE_FORMAT), dependencyFilteringRootPath: cbc.producer.sdk?.path, sdkInputsSignature: sdkInputsSignature, explicitModuleSDKInputsSignature: explicitModuleSDKInputsSignature, verifyScannerDependencies: verifyScannerDependencies, scannerDiagnosticsOutputPath: scannerDiagnosticsOutputPath, diagnosticAttachmentInfo: diagnosticAttachmentInfo, casFSIngestion: casFSIngestion)
         }
 
         func constructSwiftResponseFileTask(path: Path) {

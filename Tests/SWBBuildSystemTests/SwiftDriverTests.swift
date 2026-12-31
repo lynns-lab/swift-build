@@ -1353,6 +1353,11 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
     @Test(.requireSDKs(.macOS))
     func explicitModuleDeduplicationBasics() async throws {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in
+            let additional = tmpDirPath.join("MetadataOnly.sdk")
+            try await writeSDK(name: additional.basename, parentDir: tmpDirPath, settings: [
+                "CanonicalName": "test.metadata1.0",
+                "IsBaseSDK": "NO",
+            ])
             let testWorkspace = try await TestWorkspace(
                 "Test",
                 sourceRoot: tmpDirPath.join("Test"),
@@ -1395,6 +1400,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                             TestStandardTarget(
                                 "TargetA",
                                 type: .framework,
+                                buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["ADDITIONAL_SDKS": additional.str])],
                                 buildPhases: [
                                     TestSourcesBuildPhase([
                                         "file1.swift",
@@ -1464,6 +1470,14 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                         try results.checkTaskFollows(task, precompileTarget0Task)
                     }
                 }
+            }
+
+            try localFS.write(additional.join("SDKSettings.json"), contents: "{}")
+            try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
+                results.checkNoDiagnostics()
+                results.checkTask(.matchRulePattern(["SwiftCompile", "normal", .any, "Compiling file1.swift", .any])) { _ in }
+                results.checkNoTask(.matchRulePattern(["SwiftCompile", "normal", .any, "Compiling file2.swift", .any]))
+                results.checkNoTask(.matchRulePattern(["SwiftExplicitDependencyGeneratePcm", .anySequence, .contains("Target0")]))
             }
         }
     }

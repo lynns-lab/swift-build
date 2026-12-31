@@ -87,7 +87,7 @@ fileprivate struct ClangModulesTaskConstructionTests: CoreBasedTests {
             let testProject = try await TestProject(
                 "aProject",
                 sourceRoot: tmpDir,
-                groupTree: TestGroup("SomeFiles", children: [TestFile("a.c")]),
+                groupTree: TestGroup("SomeFiles", children: [TestFile("a.c"), TestFile("Prefix.pch")]),
                 buildConfigurations: [
                     TestBuildConfiguration(
                         "Debug",
@@ -96,6 +96,8 @@ fileprivate struct ClangModulesTaskConstructionTests: CoreBasedTests {
                             "PRODUCT_NAME": "$(TARGET_NAME)",
                             "CLANG_ENABLE_MODULES": "YES",
                             "CLANG_ENABLE_EXPLICIT_MODULES": explicitModules ? "YES" : "NO",
+                            "GCC_PRECOMPILE_PREFIX_HEADER": "YES",
+                            "GCC_PREFIX_HEADER": "Prefix.pch",
                             "CC": clangCompilerPath.str,
                         ]),
                 ],
@@ -105,23 +107,43 @@ fileprivate struct ClangModulesTaskConstructionTests: CoreBasedTests {
 
             let core = try await getCore()
             let sdk = try #require(core.sdkRegistry.lookup("macosx"))
-            let expected = sdk.inputsSignature
-            #expect(!expected.isEmpty)
             let tester = try TaskConstructionTester(core, testProject)
-            try await tester.checkBuild(runDestination: .macOS) { results in
+            func checkSignatures(_ results: TaskConstructionTester.PlanningResults, expected: String) throws {
+                #expect(!expected.isEmpty)
                 try results.checkTask(.matchRuleType("CompileC"), .matchRuleItemBasename("a.o")) { task in
                     #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
                 }
+                results.checkTask(.matchRuleType("ProcessPCH")) { task in
+                    #expect(task.execTask.additionalSignatureData.contains("SDK:\(sdk.inputsSignature)"))
+                }
                 if explicitModules {
+                    results.checkTask(.matchRuleType("ScanDependencies"), .matchRuleItemBasename("Prefix.pch")) { task in
+                        #expect(task.execTask.additionalSignatureData.contains("SDK:\(sdk.inputsSignature)"))
+                    }
                     try results.checkTask(.matchRuleType("ScanDependencies"), .matchRuleItemBasename("a.o")) { task in
                         #expect(task.execTask.additionalSignatureData.contains("SDK:\(expected)"))
                         let payload = try #require((task.execTask.payload as? ClangTaskPayload)?.explicitModulesPayload)
-                        #expect(payload.sdkInputsSignature == expected)
+                        #expect(payload.sdkInputsSignature == sdk.inputsSignature)
                     }
                 } else {
                     results.checkNoTask(.matchRuleType("ScanDependencies"))
                 }
                 results.checkNoDiagnostics()
+            }
+            try await tester.checkBuild(runDestination: .macOS) { results in
+                try checkSignatures(results, expected: sdk.inputsSignature)
+            }
+
+            let headers = tmpDir.join("Headers.sdk")
+            try await writeSDK(name: headers.basename, parentDir: tmpDir, settings: [
+                "CanonicalName": "test.headers1.0",
+                "IsBaseSDK": "NO",
+            ])
+            let parameters = BuildParameters(configuration: "Debug", overrides: ["ADDITIONAL_SDKS": headers.str])
+            try await tester.checkBuild(parameters, runDestination: .macOS) { results in
+                let sparseSDK = try #require(results.buildPlanRequest.workspaceContext.sdkRegistry.lookup(headers))
+                let expected = FilesSignature(sdk.inputSignaturePaths + sparseSDK.inputSignaturePaths).hexString
+                try checkSignatures(results, expected: expected)
             }
         }
     }

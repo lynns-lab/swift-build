@@ -1178,7 +1178,7 @@ fileprivate struct EagerCompilationTests: CoreBasedTests {
     ///
     /// Setup: A (framework, produces header), B (framework, uses PCH, no dep on A),
     /// C (framework, uses same PCH as B, depends on A).
-    /// B and C share the same PCH file with identical build settings which means a shared ProcessPCH task.
+    /// B and C can share a ProcessPCH task even if only C has an additional SDK that adds no flags.
     /// The shared ProcessPCH must follow A's modules-ready gate because C depends on A.
     @Test(.requireSDKs(.macOS))
     func eagerParallelCompilation_SharedPrecompiledHeader() async throws {
@@ -1196,6 +1196,11 @@ fileprivate struct EagerCompilationTests: CoreBasedTests {
                 "FRAMEWORK_SEARCH_PATHS": "",
                 "CODE_SIGNING_ALLOWED": "NO",
             ]
+
+            let additional = tmpDir.join("MetadataOnly.sdk")
+            try await writeSDK(name: additional.basename, parentDir: tmpDir, settings: ["CanonicalName": "test.metadata1.0", "IsBaseSDK": "NO"])
+            var settingsC = sharedPCHSettings
+            settingsC["ADDITIONAL_SDKS"] = additional.str
 
             let project = TestProject(
                 "Eager C Compilation - Shared Precompiled headers",
@@ -1237,7 +1242,7 @@ fileprivate struct EagerCompilationTests: CoreBasedTests {
                     TestStandardTarget("C",
                                        type: .framework,
                                        buildConfigurations: [TestBuildConfiguration("Debug",
-                                                                                    buildSettings: sharedPCHSettings)],
+                                                                                    buildSettings: settingsC)],
                                        buildPhases: [
                                         TestSourcesBuildPhase([TestBuildFile("C.c")])
                                        ],
@@ -1250,7 +1255,6 @@ fileprivate struct EagerCompilationTests: CoreBasedTests {
             let buildRequest = BuildRequest(parameters: parameters, buildTargets: tester.workspace.projects[0].targets.map({ BuildRequest.BuildTargetInfo(parameters: parameters, target: $0) }), continueBuildingAfterErrors: true, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
 
             await tester.checkBuild(parameters, runDestination: .macOS, buildRequest: buildRequest) { results in
-                // There should be exactly one ProcessPCH task.
                 // This ensures the shared PCH is not stale when A's headers change.
                 results.checkTask(.matchRuleType("ProcessPCH")) { processPCH in
                     results.checkTaskFollows(processPCH, .gateTask("C", suffix: "begin-compiling"))

@@ -24,7 +24,7 @@ import SWBMacro
 @Suite fileprivate struct CommandLineSpecTests: CoreBasedTests {
     @Test
     func swiftPrescanKeyChangesWithSDKInputs() throws {
-        func signature(_ sdkInputsSignature: String) throws -> ByteString {
+        func signature(_ sdkInputsSignature: String, explicitModule: String? = nil) throws -> ByteString {
             let payload = SwiftDriverPayload(
                 uniqueID: "Tool", compilerLocation: .path(.root.join("swiftc")), compilerVersion: "6.3",
                 moduleName: "Tool", outputPrefix: "Tool", tempDirPath: .root, explicitModulesTempDirPath: .root,
@@ -33,11 +33,12 @@ import SWBMacro
                 ruleInfo: ["SwiftDriver", "Tool"], isUsingWholeModuleOptimization: false, casOptions: nil,
                 enablePrescanCaching: true, reportRequiredTargetDependencies: .no, linkerResponseFilePath: nil,
                 linkerResponseFileFormat: .unixShellQuotedSpaceSeparated, dependencyFilteringRootPath: nil,
-                sdkInputsSignature: sdkInputsSignature, verifyScannerDependencies: false,
+                sdkInputsSignature: sdkInputsSignature, explicitModuleSDKInputsSignature: explicitModule, verifyScannerDependencies: false,
                 scannerDiagnosticsOutputPath: nil, diagnosticAttachmentInfo: nil, casFSIngestion: nil)
             return try payload.computeGlobalSignature(fs: PseudoFS(), workingDirectory: .root)
         }
         #expect(try signature("first") != signature("second"))
+        #expect(try signature("combined", explicitModule: "first") != signature("combined", explicitModule: "second"))
     }
 
     @Test(.skipHostOS(.windows, "output parsing on Windows needs a lot of work"))

@@ -251,7 +251,13 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
     private let state = SWBMutex<State>(.init())
 
     /// The signature of the SDK's metadata files, computed on first use because it reads the file system and every task which reads the SDK asks for it.
-    fileprivate let cachedSDKInputsSignature = LazyCache<TaskProducerContext, String> { $0.sdk?.inputsSignature ?? "" }
+    fileprivate let cachedSDKInputsSignature = LazyCache<TaskProducerContext, String> { context in
+        if context.sparseSDKs.isEmpty {
+            return context.sdk?.inputsSignature ?? ""
+        }
+        let paths = (context.sdk?.inputSignaturePaths ?? []) + context.sparseSDKs.flatMap(\.inputSignaturePaths)
+        return FilesSignature(paths).hexString
+    }
 
     // MARK: Bound Tool Specs.
 

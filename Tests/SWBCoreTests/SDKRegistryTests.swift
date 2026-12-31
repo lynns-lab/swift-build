@@ -193,8 +193,26 @@ import SWBProtocol
             try localFS.createDirectory(version.dirname, recursive: true)
             try await localFS.writePlist(version, ["ProductBuildVersion": "1A1"])
             let beforeVersionChange = FilesSignature(inputs)
+            let withSparseSDK = try apple.sharedSwiftPlanSignature(for: beforeVersionChange.hexString, sparseSDKs: [other])
             try await localFS.writePlist(version, ["ProductBuildVersion": "1A22"])
             #expect(beforeVersionChange != FilesSignature(inputs))
+            #expect(try apple.sharedSwiftPlanSignature(for: FilesSignature(inputs).hexString, sparseSDKs: [other]) != withSparseSDK)
+
+            let metadata = other.path.join("SDKSettings.json")
+            try localFS.write(metadata, contents: "{}")
+            let signature = FilesSignature(inputs).hexString
+            let readable = try apple.sharedSwiftPlanSignature(for: signature, sparseSDKs: [other])
+            let permissions: Int = try localFS.getFilePermissions(metadata)
+            try localFS.setFilePermissions(metadata, permissions: 0)
+            if !FileManager.default.isReadableFile(atPath: metadata.str) {
+                #expect {
+                    try apple.sharedSwiftPlanSignature(for: FilesSignature(inputs).hexString, sparseSDKs: [other])
+                } throws: { error in
+                    String(describing: error).contains(metadata.str)
+                }
+            }
+            try localFS.setFilePermissions(metadata, permissions: permissions)
+            #expect(try apple.sharedSwiftPlanSignature(for: FilesSignature(inputs).hexString, sparseSDKs: [other]) == readable)
 
             #expect(delegate.errors == [])
         }
