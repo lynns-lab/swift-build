@@ -224,6 +224,8 @@ fileprivate struct SwiftABICheckerTaskConstructionTests: CoreBasedTests {
             (["SWIFT_OBJC_INTEROP_MODE": "objcxx", "CLANG_CXX_LANGUAGE_STANDARD": "c++20", "CLANG_CXX_STANDARD_LIBRARY_HARDENING": "fast", "GCC_INLINES_ARE_PRIVATE_EXTERN": "YES", "GCC_PREPROCESSOR_DEFINITIONS": "_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE"], "default"),
             // SWIFT_OBJC_INTEROP_MODE takes precedence over OTHER_SWIFT_FLAGS.
             (["SWIFT_OBJC_INTEROP_MODE": "objcxx", "CLANG_CXX_LANGUAGE_STANDARD": "c++20", "OTHER_SWIFT_FLAGS": "-cxx-interoperability-mode=off -Xcc -std=c++17"], "default"),
+            (["SWIFT_OBJC_INTEROP_MODE": "objcxx", "OTHER_SWIFT_FLAGS": "-Xfrontend -cxx-interoperability-mode=off"], nil),
+            (["OTHER_SWIFT_FLAGS": "-Xfrontend -cxx-interoperability-mode=default -cxx-interoperability-mode=off"], "default"),
             (["OTHER_SWIFT_FLAGS": "-cxx-interoperability-mode=default -cxx-interoperability-mode=off"], nil),
             ([:], nil),
         ]
@@ -238,11 +240,13 @@ fileprivate struct SwiftABICheckerTaskConstructionTests: CoreBasedTests {
                     results.checkNoDiagnostics()
                     var compilerConfiguration: CxxConfiguration?
                     results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
-                        compilerConfiguration = CxxConfiguration(task.commandLine.map(\.asString))
+                        let arguments = task.commandLine.map(\.asString)
+                        compilerConfiguration = CxxConfiguration(arguments, modeFlag: apiDigesterCxxInteroperabilityFlag(in: arguments))
                     }
                     #expect(compilerConfiguration?.mode == expectedMode, "\(settings)")
                     results.checkTask(.matchRuleType(ruleType)) { task in
-                        let digesterConfiguration = CxxConfiguration(task.commandLine.map(\.asString))
+                        let arguments = task.commandLine.map(\.asString)
+                        let digesterConfiguration = CxxConfiguration(arguments, modeFlag: arguments.last(where: { $0.hasPrefix("-cxx-interoperability-mode=") }))
                         if supportsCxxInterop {
                             #expect(digesterConfiguration == compilerConfiguration, "\(ruleType) \(settings)")
                         } else {
@@ -262,9 +266,9 @@ fileprivate struct SwiftABICheckerTaskConstructionTests: CoreBasedTests {
         var mode: String?
         var clangImporterArguments: [String]
 
-        init(_ arguments: [String]) {
+        init(_ arguments: [String], modeFlag: String?) {
             let flagPrefix = "-cxx-interoperability-mode="
-            let mode = arguments.last(where: { $0.hasPrefix(flagPrefix) }).map { String($0.dropFirst(flagPrefix.count)) }
+            let mode = modeFlag.map { String($0.dropFirst(flagPrefix.count)) }
             self.mode = mode == "off" ? nil : mode
             self.clangImporterArguments = arguments.filter {
                 $0.hasPrefix("-std=") || $0.hasPrefix("-D_LIBCPP_HARDENING_MODE=") || $0 == "-fvisibility-inlines-hidden"

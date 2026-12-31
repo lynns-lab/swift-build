@@ -84,8 +84,22 @@ func computeSharedAPIDigesterFlags(cbc: CommandBuildContext, toolSpecInfo: Disco
             commandLine.append(contentsOf: ["-Xcc", "-D" + cppDefinition])
         }
     }
-    if supportsCxxInterop, let flag = swiftCompilerArguments.last(where: { $0.hasPrefix("-cxx-interoperability-mode=") }) {
+    if supportsCxxInterop, let flag = apiDigesterCxxInteroperabilityFlag(in: swiftCompilerArguments) {
         commandLine.append(flag)
     }
     return commandLine
+}
+
+package func apiDigesterCxxInteroperabilityFlag(in arguments: [String]) -> String? {
+    // The driver forwards its last mode first, then appends all -Xfrontend arguments.
+    var driverMode: String?
+    var frontendMode: String?
+    for index in arguments.indices where arguments[index].hasPrefix("-cxx-interoperability-mode=") {
+        if index > 0, arguments[index - 1] == "-Xfrontend" {
+            frontendMode = arguments[index]
+        } else {
+            driverMode = arguments[index]
+        }
+    }
+    return frontendMode ?? driverMode
 }
