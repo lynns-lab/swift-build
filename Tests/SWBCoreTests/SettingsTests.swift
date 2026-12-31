@@ -1227,6 +1227,7 @@ import SWBTestSupport
             let linkTarget = sdksDirPath.join("SDKContents")
             try localFS.symlink(installed, target: linkTarget)
             #expect(nextSDK()?.path != installed)
+            #expect(context.sdkRegistry.lookup("macosx10.15.4")?.path == sdksDirPath.join("MacOSX10.15.4.sdk"))
             try localFS.move(removed, to: linkTarget)
             #expect(nextSDK()?.path == installed)
         }

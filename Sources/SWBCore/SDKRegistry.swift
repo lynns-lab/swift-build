@@ -586,18 +586,6 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// The delegate.
     private let delegate: any SDKRegistryDelegate
 
-    private let externalInputs = Registry<Path, FilesSignature>()
-
-    var externalInputsAreCurrent: Bool {
-        externalInputs.keys.allSatisfy { path in
-            FilesSignature(SDK.inputSignaturePaths(at: path)) == externalInputs[path]
-        }
-    }
-
-    func externalInputs(for paths: Set<Path>) -> [FilesSignature] {
-        paths.compactMap { externalInputs[$0] }
-    }
-
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
 
@@ -641,7 +629,12 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     private func registerSDKsInDirectory(_ path: Path, _ platform: Platform?) {
         guard let pathResolved = try? localFS.realpath(path) else { return }
         guard let contents = try? localFS.listdir(path) else { return }
-        guard let sdkPaths: [(sdkPath: Path, sdkPathResolved: Path)] = try? (contents.filter { $0.hasSuffix(".sdk") }.sorted(by: <).map { path.join($0) }.map{ ($0, try localFS.realpath($0)) }) else { return }
+        let sdkPaths: [(sdkPath: Path, sdkPathResolved: Path)] = contents.sorted().compactMap { name in
+            guard name.hasSuffix(".sdk") else { return nil }
+            let sdkPath = path.join(name)
+            guard let resolved = try? localFS.realpath(sdkPath) else { return nil }
+            return (sdkPath, resolved)
+        }
 
         // If you have SDKs A and L in the same directory, where L is a symlink to A, we'll ignore A and register L.
         let sdkNamesTargetedByLinks = Set(sdkPaths.compactMap { (sdkPath, sdkPathResolved) -> String? in
@@ -1169,12 +1162,6 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // First see if we already have it in the cache.
         if let sdk = sdksByPath[path] {
             return sdk
-        }
-
-        // An earlier lookup can have cached settings for a missing SDK. Keep that
-        // first observation even if another target finds the SDK in the same request.
-        if type == .external && path.fileSuffix == ".sdk" {
-            _ = externalInputs.getOrInsert(path) { FilesSignature(SDK.inputSignaturePaths(at: path)) }
         }
 
         guard let pathResolved = try? localFS.realpath(path) else {

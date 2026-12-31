@@ -439,6 +439,40 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
         }
     }
 
+    @Test(.requireSDKs(.iOS, "iphonesimulator"))
+    func deviceSDKVersionSelectsSimulatorSDK() async throws {
+        try await withTemporaryDirectory { tmp in
+            let core = try await getCore()
+            let device = tmp.join("Device.sdk")
+            let overrides = tmp.join("Overrides")
+            let simulator = try #require(core.sdkRegistry.lookup("iphonesimulator"))
+            var metadata = try #require(PropertyList.fromPath(simulator.path.join("SDKSettings.plist"), fs: localFS).dictValue)
+            for version in ["27.1", "27.2"] {
+                metadata["CanonicalName"] = .plString("iphonesimulator\(version)")
+                metadata["Version"] = .plString(version)
+                try await writeSDK(name: "Simulator\(version).sdk", parentDir: overrides, settings: metadata)
+            }
+            let tester = try await BuildOperationTester(core, getTestWorkspace(in: tmp), simulated: false)
+            tester.userInfo.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"] = overrides.str
+            let parameters = BuildParameters(configuration: "Debug", overrides: [
+                "SDKROOT": device.str,
+                "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+            ])
+            var deviceMetadata = try #require(PropertyList.fromPath(core.loadSDK(.iOS).path.join("SDKSettings.plist"), fs: localFS).dictValue)
+            for version in ["27.1", "27.2"] {
+                deviceMetadata["Version"] = .plString(version)
+                try await writeSDK(name: device.basename, parentDir: tmp, settings: deviceMetadata)
+                try await tester.checkBuildDescription(parameters, runDestination: .iOSSimulator) { results in
+                    #expect(results.buildDescriptionInfo.source == .new)
+                    results.checkTask(.matchRuleType("SwiftDriver Compilation")) { task in
+                        task.checkCommandLineContains(overrides.join("Simulator\(version).sdk").str)
+                    }
+                    results.checkNoDiagnostics()
+                }
+            }
+        }
+    }
+
     @Test(.requireSDKs(.macOS))
     func externalSDKChangeInvalidatesOnDiskBuildDescription() async throws {
         try await withTemporaryDirectory { tmp in
@@ -453,12 +487,20 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 try localFS.symlink(sdk.join(name), target: installed.join(name))
             }
             let tester = try await BuildOperationTester(core, getTestWorkspace(in: tmp), simulated: false, buildDescriptionMaxCacheSize: (inMemory: 0, onDisk: 2))
+            let link = tmp.join("Current.sdk")
+            try localFS.symlink(link, target: installed)
             let parameters = BuildParameters(configuration: "Debug", overrides: [
-                "SDKROOT": sdk.str,
+                "SDKROOT": link.str,
                 "OTHER_SWIFT_FLAGS": "-DTEST_SDK_$(SDK_VERSION_ACTUAL)",
             ])
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
+                results.checkNoDiagnostics()
+            }
+            try localFS.move(link, to: tmp.join("Previous.sdk"))
+            try localFS.symlink(link, target: sdk)
             let first = try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in
                 results.checkNoDiagnostics()
+                #expect(results.buildDescriptionInfo.source == .new)
                 return results.buildDescription.signature
             }
             try await tester.checkBuildDescription(parameters, runDestination: .macOS) { results in

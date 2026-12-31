@@ -187,25 +187,39 @@ fileprivate extension SWBUtil.UserDefaults {
 // - Discovers (and caches) new SDKs on demand
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     private let underlyingLookup: CascadingSDKRegistryLookup
-    private let externalRegistry: SDKRegistry
+    private let pathInputs = Registry<Path, FilesSignature>()
     private let overridingSDKInputs: Set<FilesSignature>
+
+    private static func signature(at path: Path) -> FilesSignature {
+        var inputs = SDK.inputSignaturePaths(at: path)
+        if let resolved = try? localFS.realpath(path), resolved != path {
+            // A symlink can switch SDKs even when both use the same metadata files.
+            inputs.append(resolved.join("SDKSettings.plist"))
+        }
+        return FilesSignature(inputs)
+    }
 
     // Overriding SDKs can affect settings for another platform through
     // CORRESPONDING_DEVICE_SDK_DIR and CORRESPONDING_SIMULATOR_SDK_DIR.
     private static func overridingSDKInputs(in directory: Path?) -> Set<FilesSignature> {
         guard let directory, let contents = try? localFS.listdir(directory) else { return [] }
-        return Set(contents.filter { $0.hasSuffix(".sdk") }.map {
-            FilesSignature(SDK.inputSignaturePaths(at: directory.join($0)))
-        })
+        return Set(contents.filter { $0.hasSuffix(".sdk") }.map { signature(at: directory.join($0)) })
     }
 
     fileprivate func isCurrent(overridingSDKsDir: Path?) -> Bool {
-        overridingSDKInputs == Self.overridingSDKInputs(in: overridingSDKsDir) && externalRegistry.externalInputsAreCurrent
+        overridingSDKInputs == Self.overridingSDKInputs(in: overridingSDKsDir) && pathInputs.keys.allSatisfy {
+            Self.signature(at: $0) == pathInputs[$0]
+        }
     }
 
-    /// Use the metadata seen when loading the SDKs, even if they change while planning.
-    package func inputSignatures(for sdkPaths: Set<Path>) -> [String]? {
-        let inputs = overridingSDKInputs.union(externalRegistry.externalInputs(for: sdkPaths))
+    /// SDK selection can depend on a different SDK from the one passed to the compiler.
+    /// Retain the first observation of each path, including missing SDKs and aliases.
+    private func recordLookup(_ path: Path) {
+        _ = pathInputs.getOrInsert(path) { Self.signature(at: path) }
+    }
+
+    package var inputSignatures: [String]? {
+        let inputs = overridingSDKInputs.union(pathInputs.values)
         return inputs.isEmpty ? nil : inputs.map(\.hexString).sorted()
     }
 
@@ -251,8 +265,8 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         result.append(coreSDKRegistry)
 
         // 3. Discovered external SDKs.  This is the only registry which is allowed to add new SDKs (by path) after it's created.
-        externalRegistry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
-        result.append(externalRegistry)
+        let registry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
+        result.append(registry)
 
         underlyingLookup = CascadingSDKRegistryLookup(registries: result)
     }
@@ -262,10 +276,14 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     }
 
     public func lookup(_ path: Path) -> SDK? {
+        recordLookup(path)
         return underlyingLookup.lookup(path)
     }
 
     public func lookup(nameOrPath: String, basePath: Path, activeRunDestination: RunDestinationInfo?) throws -> SDK? {
+        if nameOrPath.hasSuffix(".sdk") || (nameOrPath != "/" && nameOrPath.utf8.contains(where: { Path.isUTF8PathSeparator($0) })) {
+            recordLookup(basePath.join(nameOrPath))
+        }
         return try underlyingLookup.lookup(nameOrPath: nameOrPath, basePath: basePath, activeRunDestination: activeRunDestination)
     }
 }
