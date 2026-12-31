@@ -63,6 +63,7 @@ struct BareMetalMachOSDKRegistryExtension: SDKRegistryExtension {
                 bareMetalMachOPlatformName: .plDict([
                     "Archs": .plArray([]),
                     "LLVMTargetTripleSys": .plString("none"),
+                    "LLVMTargetTripleEnvironment": .plString("macho"),
                     "ImageFormat": .plString("macho"),
                 ])
             ]),

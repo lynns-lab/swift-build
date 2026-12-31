@@ -66,7 +66,6 @@ fileprivate struct BareMetalMachOTaskConstructionTests: CoreBasedTests {
                                                 "ARCHS": "armv7em",
                                                 "VALID_ARCHS": "armv7em",
                                                 "LLVM_TARGET_TRIPLE_VENDOR": vendor,
-                                                "LLVM_TARGET_TRIPLE_SUFFIX": "-macho",
                                                 "DEAD_CODE_STRIPPING": "YES",
                                                 "ENABLE_TESTABILITY": "YES",
                                                 "SWIFT_EXEC": swiftCompilerPath.str,
@@ -115,12 +114,10 @@ fileprivate struct BareMetalMachOTaskConstructionTests: CoreBasedTests {
         let swiftVersion = try await self.swiftVersion
         let settings: [String: String] = [
             "PRODUCT_NAME": "$(TARGET_NAME)",
-            "SDKROOT": "none-macho",
+            "SDKROOT": "auto",
             "SUPPORTED_PLATFORMS": "$(AVAILABLE_PLATFORMS)",
             "ARCHS": "armv7em",
             "VALID_ARCHS": "armv7em",
-            "LLVM_TARGET_TRIPLE_VENDOR": "apple",
-            "LLVM_TARGET_TRIPLE_SUFFIX": "-macho",
             "DEAD_CODE_STRIPPING": "YES",
             "ENABLE_TESTABILITY": "YES",
             "SWIFT_EXEC": swiftCompilerPath.str,
@@ -151,20 +148,20 @@ fileprivate struct BareMetalMachOTaskConstructionTests: CoreBasedTests {
                     ],
                     dependencies: ["Support"]),
             ])
-        let core = try await getCore()
+        let core = try await Self.makeCore()
         let tester = try TaskConstructionTester(core, testProject)
 
-        let destination = RunDestinationInfo(
-            platform: "none-macho",
-            sdk: "none-macho",
-            sdkVariant: nil,
-            targetArchitecture: "armv7em",
-            supportedArchitectures: ["armv7em"],
-            disableOnlyActiveArch: false
-        )
+        let triple = "armv7em-apple-none-macho"
+        let swiftSDK = SwiftSDK(manifestPath: Path.root.join("tmp/TestSDK.artifactbundle/swift-sdk.json"), targetTriples: [
+            triple: .init(sdkRootPath: "Root.sdk", swiftResourcesPath: "usr/lib/swift", swiftStaticResourcesPath: "usr/lib/swift_static", includeSearchPaths: nil, librarySearchPaths: nil, toolsetPaths: nil)
+        ])
+        let destination = try RunDestinationInfo(swiftSDK: swiftSDK, triple: triple, targetArchitecture: "armv7em", supportedArchitectures: ["armv7em"], disableOnlyActiveArch: false, core: core)
         let parameters = BuildParameters(configuration: "Debug", activeRunDestination: destination)
 
         await tester.checkBuild(parameters, runDestination: nil, targetName: "MyTool") { results in
+            results.checkTask(.matchTargetName("Support"), .matchRuleType("SwiftDriver Compilation")) { task in
+                task.checkCommandLineContains(["-target", triple])
+            }
             results.checkNoTask(.matchTargetName("Support"), .matchRuleType("Copy"), .matchRuleItemPattern(.suffix(".abi.json")))
             results.checkNoDiagnostics()
         }

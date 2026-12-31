@@ -21,8 +21,8 @@ import SWBTaskConstruction
 
 @Suite
 fileprivate struct BareMetalTaskConstructionTests: CoreBasedTests {
-    @Test(.requireSDKs(.host), .requirePlatform("none-macho"))
-    func bareMetalMachOSkipsAutolinkExtractAndDeadStripping() async throws {
+    @Test(.requireSDKs(.host), .requirePlatform("none-macho"), arguments: ["none", "none-macho"])
+    func bareMetalMachOSkipsAutolinkExtractAndDeadStripping(platform: String) async throws {
         let swiftCompilerPath = try await self.swiftCompilerPath
         let swiftVersion = try await self.swiftVersion
         let testProject = TestProject(
@@ -40,7 +40,7 @@ fileprivate struct BareMetalTaskConstructionTests: CoreBasedTests {
                         TestBuildConfiguration("Debug",
                                                buildSettings: [
                                                 "PRODUCT_NAME": "$(TARGET_NAME)",
-                                                "SDKROOT": "none-macho",
+                                                "SDKROOT": platform,
                                                 "SUPPORTED_PLATFORMS": "$(AVAILABLE_PLATFORMS)",
                                                 "ARCHS": "armv7em",
                                                 "VALID_ARCHS": "armv7em",
@@ -59,8 +59,8 @@ fileprivate struct BareMetalTaskConstructionTests: CoreBasedTests {
         let tester = try TaskConstructionTester(core, testProject)
 
         let destination = RunDestinationInfo(
-            platform: "none-macho",
-            sdk: "none-macho",
+            platform: platform,
+            sdk: platform,
             sdkVariant: nil,
             targetArchitecture: "armv7em",
             supportedArchitectures: ["armv7em"],
