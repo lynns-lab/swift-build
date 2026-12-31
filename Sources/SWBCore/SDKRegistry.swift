@@ -14,6 +14,7 @@ public import SWBUtil
 public import SWBProtocol
 import SWBLibc
 import Synchronization
+import class Foundation.FileManager
 import class Foundation.ProcessInfo
 public import SWBMacro
 
@@ -593,7 +594,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     private struct Registrations {
         var loaded = OrderedSet<Path>()
         var failed = Set<Path>()
-        var readFailed = false
+        var readFailures = Set<Path>()
     }
     private let registrations = SWBMutex(Registrations())
     private let didRegisterExternalSDK: @Sendable (Path) -> Void
@@ -622,7 +623,22 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         return try? self.lookup("macosx", activeRunDestination: nil)
     }
 
-    @_spi(Testing) public init(delegate: any SDKRegistryDelegate, searchPaths: [(Path, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
+    struct Directory {
+        let path: Path
+        let candidates: [Path]
+
+        init(_ path: Path) {
+            self.path = path
+            let contents = (try? localFS.listdir(path)) ?? []
+            self.candidates = contents.filter { $0.hasSuffix(".sdk") }.sorted().map { path.join($0) }
+        }
+    }
+
+    @_spi(Testing) public convenience init(delegate: any SDKRegistryDelegate, searchPaths: [(Path, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
+        self.init(delegate: delegate, directories: searchPaths.map { (Directory($0.0), $0.1) }, type: type, hostOperatingSystem: hostOperatingSystem, didRegisterExternalSDK: didRegisterExternalSDK)
+    }
+
+    init(delegate: any SDKRegistryDelegate, directories: [(Directory, Platform?)], type: SDKRegistryType, hostOperatingSystem: OperatingSystem, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
         self.didRegisterExternalSDK = didRegisterExternalSDK
         self.delegate = delegate
         self.type = type
@@ -630,15 +646,17 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
 
         extensions = delegate.pluginManager.extensions(of: SDKRegistryExtensionPoint.self)
 
-        for (path, platform) in searchPaths {
-            registerSDKsInDirectory(path, platform)
+        for (directory, platform) in directories {
+            registerSDKsInDirectory(directory, platform)
         }
     }
 
     func canReuse(externalSDKPaths: [Path]) -> Bool {
         guard type != .builtin else { return true }
         return registrations.withLock { state in
-            guard !state.readFailed else { return false }
+            // A permission change is already covered by the workspace signature.
+            // Retry unexpected I/O errors even when the file attributes have not changed.
+            guard !state.readFailures.contains(where: { FileManager.default.isReadableFile(atPath: $0.str) }) else { return false }
             // Concurrent registries can discover the same paths in different orders.
             // Preserve workspace priority among the installations still available.
             return state.loaded.isEmpty || externalSDKPaths.filter { state.loaded.contains($0) }.elementsEqual(state.loaded)
@@ -646,12 +664,9 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     }
 
     /// Register all the SDKs in the given directory.
-    private func registerSDKsInDirectory(_ path: Path, _ platform: Platform?) {
-        guard let pathResolved = try? localFS.realpath(path) else { return }
-        guard let contents = try? localFS.listdir(path) else { return }
-        let sdkPaths: [(sdkPath: Path, sdkPathResolved: Path)] = contents.sorted().compactMap { name in
-            guard name.hasSuffix(".sdk") else { return nil }
-            let sdkPath = path.join(name)
+    private func registerSDKsInDirectory(_ directory: Directory, _ platform: Platform?) {
+        guard let pathResolved = try? localFS.realpath(directory.path) else { return }
+        let sdkPaths: [(sdkPath: Path, sdkPathResolved: Path)] = directory.candidates.compactMap { sdkPath in
             guard let resolved = try? localFS.realpath(sdkPath) else { return nil }
             return (sdkPath, resolved)
         }
@@ -666,8 +681,8 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         for (sdkPath, sdkPathResolved) in sdkPaths {
             guard !sdkNamesTargetedByLinks.contains(sdkPath.basename) else { continue }
             guard sdksByPath[sdkPathResolved] == nil else { continue }
-            registerSDK(sdkPath, sdkPathResolved, platform) {
-                registrations.withLock { $0.readFailed = true }
+            registerSDK(sdkPath, sdkPathResolved, platform) { metadata in
+                _ = registrations.withLock { $0.readFailures.insert(metadata) }
             }
         }
     }
@@ -683,7 +698,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
     /// - parameter pathResolved: The resolved (normalized) path to the SDK directory.
     /// - parameter platform: The platform in which to register the SDK, if any.
     /// - parameter namespace: When non-nil, runs `loadExtendedInfo` before publishing the SDK, closing the publish-before-load window for concurrent lookups. Pass on on-demand registration paths e.g. `lookup(_: Path)`, `synthesizedSDK(...)`; omit during the Core-init directory scan. Returns nil on parse failure.
-    @discardableResult private func registerSDK(_ path: Path, _ pathResolved: Path, _ platform: Platform?, _ namespace: MacroNamespace? = nil, onReadFailure: () -> Void) -> SDK? {
+    @discardableResult private func registerSDK(_ path: Path, _ pathResolved: Path, _ platform: Platform?, _ namespace: MacroNamespace? = nil, onReadFailure: (Path) -> Void) -> SDK? {
         // Clients are responsible for checking this
         assert(sdksByPath[pathResolved] == nil)
 
@@ -699,7 +714,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
             delegate.error(path, "unable to load SDK: '\(sdkSettingsPath.basename)' was malformed: \(error)")
             return nil
         } catch {
-            onReadFailure()
+            onReadFailure(sdkSettingsPath)
             delegate.error(path, "unable to read SDK: '\(sdkSettingsPath.basename)': \(error)")
             return nil
         }
@@ -1213,7 +1228,7 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
             // A failed parse is valid only for this snapshot. Only successful discoveries
             // establish the order of name lookup across requests.
             guard !state.failed.contains(path) else { return nil }
-            guard let sdk = registerSDK(path, pathResolved, nil, delegate.namespace, onReadFailure: { state.readFailed = true }) else {
+            guard let sdk = registerSDK(path, pathResolved, nil, delegate.namespace, onReadFailure: { state.readFailures.insert($0) }) else {
                 state.failed.insert(path)
                 return nil
             }

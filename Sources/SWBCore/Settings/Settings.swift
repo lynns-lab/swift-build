@@ -1883,7 +1883,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
                     let sdkroot = createScope(effectiveTargetConfig, sdkToUse: nil).evaluate(BuiltinMacros.SDKROOT).str
                     // Automatic SDKs are resolved against the run destination below.
                     guard sdkroot != "auto" else { return nil }
-                    return try lookupSDK(nameOrPath: sdkroot, basePath: $0.sourceRoot, activeRunDestination: parameters.activeRunDestination)
+                    return try sdkRegistry.lookup(nameOrPath: sdkroot, basePath: $0.sourceRoot, activeRunDestination: parameters.activeRunDestination)
                 }
             } catch {
                 preOverrides.sdk = nil

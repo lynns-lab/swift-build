@@ -189,6 +189,7 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     private let registries: [SDKRegistry]
     private let externalRegistry: SDKRegistry
     private let pathInputs = Registry<Path, String>()
+    private let overridingDirectoryInputs: [String]
     let overridingSDKInputs: [String]?
 
     private static func signature(at path: Path) -> String {
@@ -207,15 +208,10 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
 
     // Overriding SDKs can affect settings for another platform through
     // CORRESPONDING_DEVICE_SDK_DIR and CORRESPONDING_SIMULATOR_SDK_DIR.
-    private static func overridingSDKInputs(in directory: Path?) -> [String]? {
-        guard let directory, let contents = try? localFS.listdir(directory) else { return nil }
-        let inputs = contents.filter { $0.hasSuffix(".sdk") }.map { signature(at: directory.join($0)) }
-        return inputs.isEmpty ? nil : inputs.sorted()
-    }
-
     fileprivate func isCurrent(overridingSDKsDir: Path?, externalSDKPaths: [Path]) -> Bool {
+        let candidates = overridingSDKsDir.map(SDKRegistry.Directory.init)?.candidates ?? []
         guard registries.allSatisfy({ $0.canReuse(externalSDKPaths: externalSDKPaths) }),
-              overridingSDKInputs == Self.overridingSDKInputs(in: overridingSDKsDir),
+              overridingDirectoryInputs == candidates.map(Self.signature(at:)),
               externalSDKPaths.allSatisfy({ pathInputs[$0] != nil }) else { return false }
         return pathInputs.keys.allSatisfy {
             Self.signature(at: $0) == pathInputs[$0]
@@ -234,14 +230,21 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     }
 
     @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?, didRegisterExternalSDK: @escaping @Sendable (Path) -> Void = { _ in }) {
-        self.overridingSDKInputs = Self.overridingSDKInputs(in: overridingSDKsDir)
         var result: [SDKRegistry] = []
 
         // 1. Overriding SDKs
         if let overridingSDKsDir {
-            let registry = SDKRegistry(delegate: delegate, searchPaths: [(overridingSDKsDir, nil)], type: .overriding, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
+            let directory = SDKRegistry.Directory(overridingSDKsDir)
+            overridingDirectoryInputs = directory.candidates.map(Self.signature(at:))
+            let registry = SDKRegistry(delegate: delegate, directories: [(directory, nil)], type: .overriding, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
             registry.loadExtendedInfo(delegate.namespace)
+            // A transient read failure can change which SDKs were loaded without changing their file attributes.
+            let loaded = registry.allSDKs.map { $0.path.str }.sorted()
+            overridingSDKInputs = overridingDirectoryInputs.isEmpty ? nil : overridingDirectoryInputs + loaded
             result.append(registry)
+        } else {
+            overridingDirectoryInputs = []
+            overridingSDKInputs = nil
         }
 
         // 2. Builtin SDKs

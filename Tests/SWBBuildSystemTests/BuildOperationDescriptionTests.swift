@@ -529,6 +529,7 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
             try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
                 results.checkNoDiagnostics()
             }
+            try localFS.write(overridden.join("SDKSettings.json"), contents: "{}")
             try localFS.write(sdk.join("SDKSettings.json"), contents: "{}")
             try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[0])) { results in
                 #expect(results.buildDescriptionInfo.source != .new)

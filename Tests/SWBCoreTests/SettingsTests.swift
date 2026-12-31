@@ -3305,7 +3305,10 @@ import SWBTestSupport
                 let unreadable = nextSettings()
                 #expect(unreadable.sparseSDKs.isEmpty)
                 #expect(unreadable.warnings.contains { $0.contains("unable to read SDK") })
-                #expect(nextSettings() !== unreadable)
+                BuildRequestContext(workspaceContext: context).keepAliveSettingsCache {
+                    let unavailable = nextSettings()
+                    #expect(nextSettings() === unavailable)
+                }
             }
             try localFS.setFilePermissions(metadata, permissions: permissions)
             #expect(nextSettings().sparseSDKs.map(\.path) == [iosSparseSDKPath])
