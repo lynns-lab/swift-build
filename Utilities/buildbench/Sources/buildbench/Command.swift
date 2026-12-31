@@ -24,7 +24,7 @@ import Darwin
 struct Command: Sendable {
     var arguments: [String]
     var directory: URL? = nil
-    var environment: [String: String] = [:]
+    var environment: [String: String?] = [:]
 
     struct Result {
         var status: TerminationStatus
@@ -51,7 +51,7 @@ struct Command: Sendable {
                     guard let key = Environment.Key(rawValue: key) else {
                         throw SpecError(description: "invalid environment variable name '\(key)'")
                     }
-                    updates[key] = value
+                    updates.updateValue(value, forKey: key)
                 }
                 subprocessEnvironment = subprocessEnvironment.updating(updates)
             }
@@ -70,7 +70,6 @@ struct Command: Sendable {
         if let log {
             var header = "$ \(displayString)\n"
             if let directory { header += "# in \(directory.path)\n" }
-            for (key, value) in environment.sorted(by: { $0.key < $1.key }) { header += "# \(key)=\(value)\n" }
             FileManager.default.createFile(atPath: log.path, contents: Data((header + "\n").utf8))
             logDescriptor = try FileDescriptor.open(FilePath(log.path), .writeOnly, options: [.append])
         } else {

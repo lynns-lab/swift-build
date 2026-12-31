@@ -108,7 +108,7 @@ struct BenchmarkRunner {
                     try FileManager.default.removeIfPresent(side.moduleCacheDirectory)
                 }
                 if let prepareCommand = spec.prepareCommand {
-                    try await Command(arguments: ["/bin/sh", "-c", prepareCommand], directory: projectDirectory(side))
+                    try await Command(arguments: ["/bin/sh", "-c", prepareCommand], directory: projectDirectory(side), environment: projectEnvironment)
                         .checked(log: log("\(logName)-prepare", in: side.logDirectory))
                 }
 
@@ -165,13 +165,19 @@ struct BenchmarkRunner {
         }
     }
 
+    private var projectEnvironment: [String: String?] {
+        // Tool checkouts have local sibling packages. Benchmark projects only do
+        // when the spec explicitly opts in and supplies them.
+        ["SWIFTCI_USE_LOCAL_DEPS": nil].merging(spec.environment) { _, value in value }
+    }
+
     private func resolveCommand(_ side: Side) throws -> Command {
         switch spec.buildSystem {
         case .swiftpm:
             let bin = try swiftpmBinDirectory(side)
             return Command(
                 arguments: [bin.appending("swift-package").path, "--package-path", projectDirectory(side).path, "--scratch-path", side.buildDirectory.path, "resolve"],
-                environment: spec.environment
+                environment: projectEnvironment
             )
         case .xcode:
             return Command(
@@ -199,7 +205,7 @@ struct BenchmarkRunner {
             if let target = options.target { args += ["--target", target] }
             if options.buildTests { args.append("--build-tests") }
             args += options.arguments
-            return Command(arguments: args, directory: projectDirectory(side), environment: spec.environment)
+            return Command(arguments: args, directory: projectDirectory(side), environment: projectEnvironment)
 
         case .xcode:
             let options = spec.xcode ?? XcodeSpec()
@@ -225,11 +231,11 @@ struct BenchmarkRunner {
         return args
     }
 
-    private func xcodeEnvironment(_ side: Side) throws -> [String: String] {
+    private func xcodeEnvironment(_ side: Side) throws -> [String: String?] {
         guard let bundle = side.tools.buildServiceBundle else {
             throw SpecError(description: "internal error: swift-build (\(side.kind.rawValue)) was not built")
         }
-        return spec.environment.merging(["SWBBUILDSERVICE_PATH": bundle.path, "XCBBUILDSERVICE_PATH": bundle.path]) { _, new in new }
+        return projectEnvironment.merging(["SWBBUILDSERVICE_PATH": bundle.path, "XCBBUILDSERVICE_PATH": bundle.path]) { _, new in new }
     }
 
     private func swiftpmBinDirectory(_ side: Side) throws -> URL {

@@ -100,6 +100,7 @@ struct BuildBench: AsyncParsableCommand {
         var failures = 0
         for spec in specs {
             var result = BenchmarkResult(name: spec.name, spec: spec)
+            result.spec.environment = spec.environment.mapValues { _ in "<redacted>" }
             do {
                 try await BenchmarkRunner(spec: spec, tools: tools, baselineTools: baselineTools, workDirectory: scratchDirectory, verbose: verbose).run(into: &result)
             } catch {
