@@ -223,12 +223,12 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
         (canonicalNameSuffix != nil ? " suffix: \(String(describing: canonicalNameSuffix))" : "")
     }
 
-    private func effectiveSDKRootOverride(originalParameters: BuildParameters, workspaceContext: WorkspaceContext) -> String? {
+    private func effectiveSDKRootOverride(originalParameters: BuildParameters, buildRequestContext: BuildRequestContext) -> String? {
         if let platform {
             let sdkNameBase: String?
             if let runDestination = originalParameters.activeRunDestination,
-               let runDestinationSDK = try? workspaceContext.sdkRegistry.lookup(nameOrPath: runDestination.sdk, basePath: Path.root, activeRunDestination: runDestination),
-               Self.platform(forSDK: runDestinationSDK, workspaceContext: workspaceContext) === platform {
+               let runDestinationSDK = try? buildRequestContext.sdkRegistry.lookup(nameOrPath: runDestination.sdk, basePath: Path.root, activeRunDestination: runDestination),
+               Self.platform(forSDK: runDestinationSDK, workspaceContext: buildRequestContext.workspaceContext) === platform {
                 sdkNameBase = runDestinationSDK.canonicalName
             } else {
                 sdkNameBase = platform.sdkCanonicalName
@@ -243,11 +243,11 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
         }
     }
 
-    private func effectiveToolchainOverride(originalParameters: BuildParameters, workspaceContext: WorkspaceContext) -> [String]? {
+    private func effectiveToolchainOverride(originalParameters: BuildParameters, buildRequestContext: BuildRequestContext) -> [String]? {
         guard let toolchain else { return nil }
 
         // Check if the given toolchain is already the one that would be selected by default and do not impose it if that is the case.
-        let defaultToolchain = effectiveSDKRootOverride(originalParameters: originalParameters, workspaceContext: workspaceContext).map { try? workspaceContext.core.sdkRegistry.lookup($0, activeRunDestination: originalParameters.activeRunDestination)?.toolchains }
+        let defaultToolchain = effectiveSDKRootOverride(originalParameters: originalParameters, buildRequestContext: buildRequestContext).map { try? buildRequestContext.workspaceContext.core.sdkRegistry.lookup($0, activeRunDestination: originalParameters.activeRunDestination)?.toolchains }
         if (defaultToolchain??.first ?? ToolchainRegistry.defaultToolchainIdentifier) != toolchain.first {
             return toolchain
         } else {
@@ -256,8 +256,8 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
     }
 
     /// Check if a configured target can be used when this specialization is required.
-    func isCompatible(with configuredTarget: ConfiguredTarget, settings: Settings, workspaceContext: WorkspaceContext) -> Bool {
-        let toolchain = effectiveToolchainOverride(originalParameters: configuredTarget.parameters, workspaceContext: workspaceContext)
+    func isCompatible(with configuredTarget: ConfiguredTarget, settings: Settings, buildRequestContext: BuildRequestContext) -> Bool {
+        let toolchain = effectiveToolchainOverride(originalParameters: configuredTarget.parameters, buildRequestContext: buildRequestContext)
         return (platform == nil || platform === settings.platform) &&
         (sdkVariant == nil || sdkVariant?.name == settings.sdkVariant?.name) &&
         (toolchain == nil || toolchain == settings.toolchains.map(\.identifier)) &&
@@ -275,10 +275,10 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
     }
 
     /// Compute a derived set of build parameters with the specialization imposed on them.
-    func imposed(on parameters: BuildParameters, workspaceContext: WorkspaceContext) -> BuildParameters {
+    func imposed(on parameters: BuildParameters, buildRequestContext: BuildRequestContext) -> BuildParameters {
         var overrides = parameters.overrides
 
-        if let imposedSDKRoot = effectiveSDKRootOverride(originalParameters: parameters, workspaceContext: workspaceContext) {
+        if let imposedSDKRoot = effectiveSDKRootOverride(originalParameters: parameters, buildRequestContext: buildRequestContext) {
             overrides["SDKROOT"] = imposedSDKRoot
         }
         if let sdkVariant {
@@ -295,7 +295,7 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
                 overrides["SUPPORTED_PLATFORMS"] = supportedPlatforms.joined(separator: " ")
             }
         }
-        if let toolchain = effectiveToolchainOverride(originalParameters: parameters, workspaceContext: workspaceContext) {
+        if let toolchain = effectiveToolchainOverride(originalParameters: parameters, buildRequestContext: buildRequestContext) {
             overrides["TOOLCHAINS"] = toolchain.joined(separator: " ")
         }
         return parameters.mergingOverrides(overrides)
@@ -351,7 +351,7 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
         }
         let sdkSuffix: String?
         if let sdk = parameters.activeRunDestination?.sdk {
-            if let suffix = try? workspaceContext.sdkRegistry.lookup(sdk, activeRunDestination: parameters.activeRunDestination)?.canonicalNameSuffix, !suffix.isEmpty {
+            if let suffix = try? buildRequestContext.sdkRegistry.lookup(sdk, activeRunDestination: parameters.activeRunDestination)?.canonicalNameSuffix, !suffix.isEmpty {
                 sdkSuffix = suffix
             } else {
                 // Treat a run destination that uses the public SDK as one that does not express an opinion about internal-ness instead of one that *requires* the public SDK.
@@ -728,7 +728,7 @@ extension SpecializationParameters {
 
         if settings.enableTargetPlatformSpecialization, let imposedParameters {
             // This is for targets that have SDKROOT set to 'auto' (like Swift Packages) and get settings "imposed" on them.
-            settings = buildRequestContext.getCachedSettings(imposedParameters.imposed(on: filteredParameters, workspaceContext: workspaceContext), target: target)
+            settings = buildRequestContext.getCachedSettings(imposedParameters.imposed(on: filteredParameters, buildRequestContext: buildRequestContext), target: target)
         }
 
         guard let targetPlatform = settings.platform else {
@@ -872,7 +872,7 @@ extension SpecializationParameters {
                 if ct.specializeGuidForActiveRunDestination && parameters.activeRunDestination != ct.parameters.activeRunDestination { continue }
                 let parametersWithoutRunDestination = ct.parameters.replacing(activeRunDestination: nil, activeArchitecture: nil)
                 let settings = buildRequestContext.getCachedSettings(parametersWithoutRunDestination, target: ct.target)
-                if specialization.isCompatible(with: ct, settings: settings, workspaceContext: workspaceContext) {
+                if specialization.isCompatible(with: ct, settings: settings, buildRequestContext: buildRequestContext) {
                     if imposedParameters?.superimposedProperties != nil {
                         addSuperimposedProperties(for: ct, superimposedProperties: imposedParameters?.superimposedProperties)
                     }
@@ -962,7 +962,7 @@ extension SpecializationParameters {
         let imposedCanonicalNameSuffix: String?
         if shouldImposePlatform {
             let initialFilteredSpecialization = SpecializationParameters(source: .synthesized, platform: imposedPlatform, sdkVariant: imposedSdkVariant, supportedPlatforms: imposedSupportedPlatforms, toolchain: nil, canonicalNameSuffix: nil)
-            let initialSettings = buildRequestContext.getCachedSettings(initialFilteredSpecialization.imposed(on: parameters, workspaceContext: workspaceContext), target: forTarget)
+            let initialSettings = buildRequestContext.getCachedSettings(initialFilteredSpecialization.imposed(on: parameters, buildRequestContext: buildRequestContext), target: forTarget)
             let specializationSDKOptions = initialSettings.globalScope.evaluate(BuiltinMacros.SPECIALIZATION_SDK_OPTIONS)
             if specializationIsSupported {
                 // If specialization explicitly requires public, but the target itself requires internal, emit an error.
@@ -1021,7 +1021,7 @@ extension SpecializationParameters {
         let imposedToolchain: [String]?
         if shouldImposePlatform && specializationIsSupported {
             let specializationWithoutToolchainImposition = SpecializationParameters(source: .synthesized, platform: imposedPlatform, sdkVariant: imposedSdkVariant, supportedPlatforms: imposedSupportedPlatforms, toolchain: nil, canonicalNameSuffix: imposedCanonicalNameSuffix)
-            let settingsWithToolchainImposition = buildRequestContext.getCachedSettings(specializationWithoutToolchainImposition.imposed(on: parameters, workspaceContext: workspaceContext), target: forTarget)
+            let settingsWithToolchainImposition = buildRequestContext.getCachedSettings(specializationWithoutToolchainImposition.imposed(on: parameters, buildRequestContext: buildRequestContext), target: forTarget)
             let configuredToolchains = settingsWithToolchainImposition.toolchains.map({ $0.identifier })
             if let specializedToolchains = specialization.toolchain, configuredToolchains == specializedToolchains {
                 imposedToolchain = nil
@@ -1041,11 +1041,11 @@ extension SpecializationParameters {
         // FIXME: rdar://80907686 (BuildParameters are ConfiguredTargets is problematic)
         // Ideally, this code shouldn't live here, but there are issues tracked in (rdar://80907686) that we need to work through.
         if settings.enableTargetPlatformSpecialization || settings.enableBuildRequestOverrides || fromPackage {
-            return lookupConfiguredTarget(forTarget, parameters: filteredSpecialization.imposed(on: parameters, workspaceContext: workspaceContext), superimposedProperties: filteredSpecialization.superimposedProperties)
+            return lookupConfiguredTarget(forTarget, parameters: filteredSpecialization.imposed(on: parameters, buildRequestContext: buildRequestContext), superimposedProperties: filteredSpecialization.superimposedProperties)
         }
         else {
             let nonimposedParameters = fromPackage ? parameters : parameters.withoutImposedOverrides(buildRequest, core: workspaceContext.core)
-            return lookupConfiguredTarget(forTarget, parameters: filteredSpecialization.imposed(on: nonimposedParameters, workspaceContext: workspaceContext), superimposedProperties: filteredSpecialization.superimposedProperties)
+            return lookupConfiguredTarget(forTarget, parameters: filteredSpecialization.imposed(on: nonimposedParameters, buildRequestContext: buildRequestContext), superimposedProperties: filteredSpecialization.superimposedProperties)
         }
     }
 

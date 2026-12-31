@@ -19,17 +19,20 @@ import Foundation
 ///
 /// This object manages caches which are relevant to the lifetime of that build request + build description.
 public final class BuildRequestContext: Sendable {
-    private let workspaceContext: WorkspaceContext
+    let workspaceContext: WorkspaceContext
+    private let settingsCache: WorkspaceSettingsCache
+    package var sdkRegistry: WorkspaceContextSDKRegistry { settingsCache.sdkRegistry }
 
     public init(workspaceContext: WorkspaceContext) {
         self.workspaceContext = workspaceContext
+        self.settingsCache = workspaceContext.settingsCache(validatingSDKs: true)
     }
 
     private let filesSignatureCache = Registry<[Path], Lazy<FilesSignature>>()
 
     /// Gets the result of the property-binding pass of settings construction.
     func getCachedSettingsBoundProperties(_ parameters: BuildParameters, settingsContext: SettingsContext) -> SettingsBoundPropertiesResult {
-        workspaceContext.workspaceSettingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
+        settingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
     }
 
     /// Gets the file signature for the specified set of paths. This is cached for the lifetime of the build request.
@@ -97,16 +100,16 @@ public final class BuildRequestContext: Sendable {
     }
 
     public func keepAliveSettingsCache<R>(_ f: () throws -> R) rethrows -> R {
-        try workspaceContext.workspaceSettingsCache.keepAlive(f)
+        try settingsCache.keepAlive(f)
     }
 
     public func keepAliveSettingsCache<R>(_ f: () async throws -> R) async rethrows -> R {
-        try await workspaceContext.workspaceSettingsCache.keepAlive(f)
+        try await settingsCache.keepAlive(f)
     }
 
     /// Get the cached settings for the given parameters, without considering the context of any project/target.
     package func getCachedSettings(_ parameters: BuildParameters, purpose: SettingsPurpose = .build) -> Settings {
-        workspaceContext.workspaceSettingsCache.getCachedSettings(parameters, buildRequestContext: self, purpose: purpose, filesSignature: filesSignature(for:))
+        settingsCache.getCachedSettings(parameters, buildRequestContext: self, purpose: purpose, filesSignature: filesSignature(for:))
     }
 
     /// Get the cached settings for the given parameters and project.
@@ -123,11 +126,11 @@ public final class BuildRequestContext: Sendable {
     ///
     /// - remark: This is private so that clients don't somehow call this with a project which doesn't match the target.  There are public methods covering this one.
     private func getCachedSettings(_ parameters: BuildParameters, project: Project, target: Target?, purpose: SettingsPurpose = .build, provisioningTaskInputs: ProvisioningTaskInputs?, impartedBuildProperties: [ImpartedBuildProperties]?, artifactBundleInfo: [ArtifactBundleInfo]?, compilationCachingInfo: CompilationCachingInfo?) -> Settings {
-        workspaceContext.workspaceSettingsCache.getCachedSettings(parameters, project: project, target: target, purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, buildRequestContext: self, filesSignature: filesSignature(for:))
+        settingsCache.getCachedSettings(parameters, project: project, target: target, purpose: purpose, provisioningTaskInputs: provisioningTaskInputs, impartedBuildProperties: impartedBuildProperties, artifactBundleInfo: artifactBundleInfo, compilationCachingInfo: compilationCachingInfo, buildRequestContext: self, filesSignature: filesSignature(for:))
     }
 
     @_spi(Testing) public func getCachedMacroConfigFile(_ path: Path, project: Project? = nil, context: MacroConfigLoadContext) -> MacroConfigInfo {
-        workspaceContext.workspaceSettingsCache.getCachedMacroConfigFile(path, project: project, context: context, filesSignature: filesSignature(for:))
+        settingsCache.getCachedMacroConfigFile(path, project: project, context: context, filesSignature: filesSignature(for:))
     }
 
     @_spi(Testing) public func loadSettingsFromConfig(data: ByteString, path: Path?, namespace: MacroNamespace, searchPaths: [Path]) -> MacroConfigInfo {

@@ -65,6 +65,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
     /// SDKs that have no `ProductBuildVersion`, and edits to `SDKSettings.plist`/`SDKSettings.json` that don't move
     /// the version — so an updated SDK forces a fresh build description rather than reusing the previous one from disk.
     let sdkInputsSignature: FilesSignature
+    let workspaceSDKInputs: [String]?
 
     fileprivate init(_ request: BuildPlanRequest) {
         workspaceSignature = request.workspaceContext.workspace.signature
@@ -80,13 +81,22 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
             buildCommandCategory = .other
         }
         enableStaleFileRemoval = request.buildRequest.buildCommand.shouldEnableStaleFileRemoval
+        // A workspace can load SDKs by path that aren't part of the core registry.
+        var sdkPaths = Set<Path>()
         targets = request.buildGraph.allTargets.map {
-            TargetMetadata(
+            let settings = request.buildRequestContext.getCachedSettings($0.parameters, target: $0.target)
+            if let sdk = settings.sdk {
+                sdkPaths.insert(sdk.path)
+            }
+            for sdk in settings.sparseSDKs {
+                sdkPaths.insert(sdk.path)
+            }
+            return TargetMetadata(
                 name: $0.target.name,
                 signature: $0.target.signature,
                 buildParameters: $0.parameters,
                 provisioningInputs: request.provisioningInputs(for: $0),
-                macroConfigSignature: request.buildRequestContext.getCachedSettings($0.parameters, target: $0.target).inputPathsAffectingSettingsSignature,
+                macroConfigSignature: settings.inputPathsAffectingSettingsSignature,
                 specializeGuidForActiveRunDestination: $0.specializeGuidForActiveRunDestination)
         }
         let firstProjectGUID = request.workspaceContext.workspace.projects.first?.guid
@@ -105,6 +115,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         // Hash the SDK metadata files directly, so in-place SDK edits — including version bumps and SDKs updated
         // independently of Xcode — force a fresh build description instead of reusing a stale one from disk.
         sdkInputsSignature = request.workspaceContext.core.sdkInputsSignature
+        workspaceSDKInputs = request.buildRequestContext.sdkRegistry.inputSignatures(for: sdkPaths)
     }
 }
 

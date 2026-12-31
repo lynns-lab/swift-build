@@ -186,7 +186,28 @@ fileprivate extension SWBUtil.UserDefaults {
 // - Supports only path lookup
 // - Discovers (and caches) new SDKs on demand
 public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
-    private var underlyingLookup: CascadingSDKRegistryLookup
+    private let underlyingLookup: CascadingSDKRegistryLookup
+    private let externalRegistry: SDKRegistry
+    private let overridingSDKInputs: Set<FilesSignature>
+
+    // Overriding SDKs can affect settings for another platform through
+    // CORRESPONDING_DEVICE_SDK_DIR and CORRESPONDING_SIMULATOR_SDK_DIR.
+    private static func overridingSDKInputs(in directory: Path?) -> Set<FilesSignature> {
+        guard let directory, let contents = try? localFS.listdir(directory) else { return [] }
+        return Set(contents.filter { $0.hasSuffix(".sdk") }.map {
+            FilesSignature(SDK.inputSignaturePaths(at: directory.join($0)))
+        })
+    }
+
+    fileprivate func isCurrent(overridingSDKsDir: Path?) -> Bool {
+        overridingSDKInputs == Self.overridingSDKInputs(in: overridingSDKsDir) && externalRegistry.externalInputsAreCurrent
+    }
+
+    /// Use the metadata seen when loading the SDKs, even if they change while planning.
+    package func inputSignatures(for sdkPaths: Set<Path>) -> [String]? {
+        let inputs = overridingSDKInputs.union(externalRegistry.externalInputs(for: sdkPaths))
+        return inputs.isEmpty ? nil : inputs.map(\.hexString).sorted()
+    }
 
     /// Allows lookup(...) to search multiple SDK registries in order.
     private struct CascadingSDKRegistryLookup: SDKRegistryLookup, Sendable {
@@ -216,6 +237,7 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
     }
 
     @_spi(Testing) public init(coreSDKRegistry: SDKRegistry, delegate: any SDKRegistryDelegate, userNamespace: MacroNamespace, overridingSDKsDir: Path?) {
+        self.overridingSDKInputs = Self.overridingSDKInputs(in: overridingSDKsDir)
         var result: [any SDKRegistryLookup] = []
 
         // 1. Overriding SDKs
@@ -229,8 +251,8 @@ public struct WorkspaceContextSDKRegistry: SDKRegistryLookup, Sendable {
         result.append(coreSDKRegistry)
 
         // 3. Discovered external SDKs.  This is the only registry which is allowed to add new SDKs (by path) after it's created.
-        let registry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
-        result.append(registry)
+        externalRegistry = SDKRegistry(delegate: delegate, searchPaths: [], type: .external, hostOperatingSystem: coreSDKRegistry.hostOperatingSystem)
+        result.append(externalRegistry)
 
         underlyingLookup = CascadingSDKRegistryLookup(registries: result)
     }
@@ -296,12 +318,25 @@ public final class WorkspaceContext: Sendable {
 
     /// Helper object for cached workspace specific settings.
     private let _workspaceSettings: UnsafeDelayedInitializationSendableWrapper<WorkspaceSettings>
-    private let _workspaceSettingsCache: UnsafeDelayedInitializationSendableWrapper<WorkspaceSettingsCache>
+    private let _workspaceSettingsCache = SWBMutex<WorkspaceSettingsCache?>(nil)
     internal var workspaceSettings: WorkspaceSettings {
         _workspaceSettings.value
     }
     internal var workspaceSettingsCache: WorkspaceSettingsCache {
-        _workspaceSettingsCache.value
+        settingsCache(validatingSDKs: false)
+    }
+
+    /// Settings and bound properties retain SDK objects. Replace them together between requests.
+    func settingsCache(validatingSDKs: Bool) -> WorkspaceSettingsCache {
+        _workspaceSettingsCache.withLock { cache in
+            if let cache, !validatingSDKs || cache.sdkRegistry.isCurrent(overridingSDKsDir: overridingSDKsDir) {
+                return cache
+            }
+            let registry = WorkspaceContextSDKRegistry(coreSDKRegistry: core.sdkRegistry, delegate: core.registryDelegate, userNamespace: workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
+            let newCache = WorkspaceSettingsCache(workspaceContext: self, sdkRegistry: registry, macroConfigFileLoader: macroConfigFileLoader)
+            cache = newCache
+            return newCache
+        }
     }
 
     internal let macroConfigFileLoader: MacroConfigFileLoader
@@ -314,12 +349,11 @@ public final class WorkspaceContext: Sendable {
     public let discoveredCommandLineToolSpecInfoCache: DiscoveredCommandLineToolSpecInfoCache
 
     public var sdkRegistry: WorkspaceContextSDKRegistry {
-        return sdkRegistryCache.getValue(self)
+        workspaceSettingsCache.sdkRegistry
     }
-    private let sdkRegistryCache = LazyCache { (workspaceContext: WorkspaceContext) -> WorkspaceContextSDKRegistry in
-        let overridingSDKsDir: Path? = workspaceContext.userInfo?.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"].flatMap{Path($0)}
 
-        return WorkspaceContextSDKRegistry(coreSDKRegistry: workspaceContext.core.sdkRegistry, delegate: workspaceContext.core.registryDelegate, userNamespace: workspaceContext.workspace.userNamespace, overridingSDKsDir: overridingSDKsDir)
+    private var overridingSDKsDir: Path? {
+        userInfo?.processEnvironment["XCODE_OVERRIDING_SDKS_DIRECTORY"].map { Path($0) }
     }
 
     public init(core: Core, workspace: Workspace, fs: any FSProxy = localFS, processExecutionCache: ProcessExecutionCache) {
@@ -334,10 +368,8 @@ public final class WorkspaceContext: Sendable {
         self._systemInfo = .init(nil)
         self._userPreferences = .init(.default)
         self._workspaceSettings = .init()
-        self._workspaceSettingsCache = .init()
 
         self._workspaceSettings.initialize(to: WorkspaceSettings(self))
-        self._workspaceSettingsCache.initialize(to: WorkspaceSettingsCache(workspaceContext: self, macroConfigFileLoader: macroConfigFileLoader))
     }
 
     /// Get the cached header index info.

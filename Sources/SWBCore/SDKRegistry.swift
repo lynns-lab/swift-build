@@ -104,6 +104,10 @@ public final class SDK: Sendable {
     ///
     /// Hashing these with `FilesSignature` detects an SDK updated in place, where its path doesn't change. Only these files are returned, never the SDK bundle root, because `FilesSignature` recursively traverses any directory it is given and would walk every header in the SDK.
     public var inputSignaturePaths: [Path] {
+        Self.inputSignaturePaths(at: path)
+    }
+
+    static func inputSignaturePaths(at path: Path) -> [Path] {
         [
             path.join("SDKSettings.plist"),
             path.join("SDKSettings.json"),
@@ -581,6 +585,18 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
 
     /// The delegate.
     private let delegate: any SDKRegistryDelegate
+
+    private let externalInputs = Registry<Path, FilesSignature>()
+
+    var externalInputsAreCurrent: Bool {
+        externalInputs.keys.allSatisfy { path in
+            FilesSignature(SDK.inputSignaturePaths(at: path)) == externalInputs[path]
+        }
+    }
+
+    func externalInputs(for paths: Set<Path>) -> [FilesSignature] {
+        paths.compactMap { externalInputs[$0] }
+    }
 
     /// The map of SDKs by identifier.
     private let sdksByCanonicalName = Registry<String, SDK>()
@@ -1153,6 +1169,12 @@ public final class SDKRegistry: SDKRegistryLookup, CustomStringConvertible, Send
         // First see if we already have it in the cache.
         if let sdk = sdksByPath[path] {
             return sdk
+        }
+
+        // An earlier lookup can have cached settings for a missing SDK. Keep that
+        // first observation even if another target finds the SDK in the same request.
+        if type == .external && path.fileSuffix == ".sdk" {
+            _ = externalInputs.getOrInsert(path) { FilesSignature(SDK.inputSignaturePaths(at: path)) }
         }
 
         guard let pathResolved = try? localFS.realpath(path) else {

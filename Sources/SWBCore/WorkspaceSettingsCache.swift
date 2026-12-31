@@ -15,10 +15,12 @@ import SWBMacro
 
 final class WorkspaceSettingsCache: Sendable {
     unowned private let workspaceContext: WorkspaceContext
+    let sdkRegistry: WorkspaceContextSDKRegistry
     private let macroConfigFileLoader: MacroConfigFileLoader
 
-    init(workspaceContext: WorkspaceContext, macroConfigFileLoader: MacroConfigFileLoader) {
+    init(workspaceContext: WorkspaceContext, sdkRegistry: WorkspaceContextSDKRegistry, macroConfigFileLoader: MacroConfigFileLoader) {
         self.workspaceContext = workspaceContext
+        self.sdkRegistry = sdkRegistry
         self.macroConfigFileLoader = macroConfigFileLoader
     }
 

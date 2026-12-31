@@ -1474,7 +1474,7 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
     init(_ workspaceContext: WorkspaceContext, _ buildRequestContext: BuildRequestContext, _ parameters: BuildParameters, _ settingsContext: SettingsContext, _ provisioningTaskInputs: ProvisioningTaskInputs? = nil, _ impartedBuildProperties: [ImpartedBuildProperties]? = nil, _ artifactBundleInfo: [ArtifactBundleInfo]? = nil, _ compilationCachingInfo: CompilationCachingInfo? = nil, includeExports: Bool = true, forBindingProperties: Bool = false) {
         self.workspaceContext = workspaceContext
         self.buildRequestContext = buildRequestContext
-        self.sdkRegistry = workspaceContext.sdkRegistry
+        self.sdkRegistry = buildRequestContext.sdkRegistry
         self.parameters = parameters
         self.settingsContext = settingsContext
         self.provisioningTaskInputs = provisioningTaskInputs
