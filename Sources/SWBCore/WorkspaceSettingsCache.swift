@@ -41,6 +41,13 @@ final class WorkspaceSettingsCache: Sendable {
         return message
     }
 
+    func externalSDKWarnings(for paths: [Path]) -> [Diagnostic] {
+        sdkDiagnostics.diagnostics.dropFirst(overridingSDKDiagnostics.count).filter { diagnostic in
+            guard diagnostic.behavior == .warning, case .path(let path, _) = diagnostic.location else { return false }
+            return paths.contains(path)
+        }
+    }
+
     struct MacroConfigCacheKey: Equatable, Hashable {
         /// The path of the macro config file being loaded.
         let path: Path

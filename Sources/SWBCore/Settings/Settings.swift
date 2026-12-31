@@ -724,6 +724,9 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
     let inputPathsAffectingSettings: [Path]
     let sdkInputPaths: Set<Path>
 
+    /// The same set of SDK installations can resolve differently by name for each target.
+    package let selectedSDKPaths: [Path]?
+
     /// The signature of the files used to construct the settings.
     public let inputPathsAffectingSettingsSignature: FilesSignature
 
@@ -875,6 +878,10 @@ public final class Settings: PlatformBuildContext, TripleLookup, Sendable {
         self.exportedNativeMacroNames = builder.exportedNativeMacroNames
         self.inputPathsAffectingSettings = builder.inputPathsAffectingSettings.elements
         self.sdkInputPaths = builder.sdkInputPaths
+        self.selectedSDKPaths = sdkInputPaths.isEmpty ? nil : [sdk?.path].compactMap { $0 } + sparseSDKs.map(\.path)
+        if let selectedSDKPaths {
+            builder.diagnostics.append(contentsOf: buildRequestContext.settingsCache.externalSDKWarnings(for: selectedSDKPaths))
+        }
         self.inputPathsAffectingSettingsSignature = builder.inputPathsAffectingSettingsSignature
         self.signingSettings = builder.signingSettings
 

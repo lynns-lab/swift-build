@@ -528,6 +528,51 @@ fileprivate struct BuildOperationDescriptionTests: CoreBasedTests {
                 results.checkWarning(.contains("unable to load SDK: 'SDKSettings.plist' was malformed"))
                 results.checkNoDiagnostics()
             }
+            try await localFS.writePlist(sdk.join("SDKSettings.plist"), .plDict([
+                "CanonicalName": "example1.0",
+                "IsBaseSDK": "NO",
+                "DefaultProperties": .plDict(["MACOSX_DEPLOYMENT_TARGET": "13.0"]),
+            ]))
+            try await tester.checkBuildDescription(runDestination: .macOS, buildRequest: request(targets[1])) { results in
+                results.checkWarning(.contains("setting 'MACOSX_DEPLOYMENT_TARGET' is not allowed in sparse SDK"))
+                results.checkNoDiagnostics()
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func namedSDKSelectionAffectsBuildDescription() async throws {
+        try await withTemporaryDirectory { tmp in
+            let core = try await getCore()
+            let first = tmp.join("First.sdk")
+            let second = tmp.join("Second.sdk")
+            for path in [first, second] {
+                try await writeSDK(name: path.basename, parentDir: tmp, settings: ["CanonicalName": "example1.0", "IsBaseSDK": "NO"])
+            }
+            func library(_ name: String, sdk: String, dependencies: [TestTargetDependency] = []) -> TestStandardTarget {
+                TestStandardTarget(name, type: .staticLibrary, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "$(TARGET_NAME)", "ADDITIONAL_SDKS": sdk]),
+                ], dependencies: dependencies)
+            }
+            let project = TestProject("Project", groupTree: TestGroup("Sources"), targets: [
+                library("Named", sdk: "example1.0", dependencies: ["First", "Second"]),
+                library("First", sdk: first.str),
+                library("Second", sdk: second.str),
+            ])
+            let tester = try await BuildOperationTester(core, TestWorkspace("Workspace", sourceRoot: tmp, projects: [project]), simulated: false)
+            for path in [first, second] {
+                let context = WorkspaceContext(core: core, workspace: tester.workspace, processExecutionCache: .sharedForTesting)
+                context.updateUserInfo(tester.userInfo)
+                context.updateSystemInfo(tester.systemInfo)
+                #expect(context.sdkRegistry.lookup(path)?.path == path)
+                let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macOS)
+                let settings = BuildRequestContext(workspaceContext: context).getCachedSettings(parameters, target: tester.workspace.projects[0].targets[0])
+                #expect(settings.sparseSDKs.map(\.path) == [path])
+                try await tester.checkBuildDescription(parameters, runDestination: .macOS, workspaceContext: context) { results in
+                    #expect(results.buildDescriptionInfo.source == .new)
+                    results.checkNoDiagnostics()
+                }
+            }
         }
     }
 

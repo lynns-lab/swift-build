@@ -35,6 +35,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         let buildParameters: BuildParameters
         let provisioningInputs: ProvisioningTaskInputs
         let macroConfigSignature: FilesSignature
+        let selectedSDKPaths: [Path]?
         let specializeGuidForActiveRunDestination: Bool
     }
 
@@ -42,6 +43,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         let name: String
         /// Only for the first project, whose settings choose the cache directory. Other projects' xcconfig files are covered by their targets.
         let macroConfigSignature: FilesSignature?
+        let selectedSDKPaths: [Path]?
     }
 
     let workspaceSignature: String
@@ -82,19 +84,23 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         }
         enableStaleFileRemoval = request.buildRequest.buildCommand.shouldEnableStaleFileRemoval
         targets = request.buildGraph.allTargets.map {
-            TargetMetadata(
+            let settings = request.buildRequestContext.getCachedSettings($0.parameters, target: $0.target)
+            return TargetMetadata(
                 name: $0.target.name,
                 signature: $0.target.signature,
                 buildParameters: $0.parameters,
                 provisioningInputs: request.provisioningInputs(for: $0),
-                macroConfigSignature: request.buildRequestContext.getCachedSettings($0.parameters, target: $0.target).inputPathsAffectingSettingsSignature,
+                macroConfigSignature: settings.inputPathsAffectingSettingsSignature,
+                selectedSDKPaths: settings.selectedSDKPaths,
                 specializeGuidForActiveRunDestination: $0.specializeGuidForActiveRunDestination)
         }
         let firstProjectGUID = request.workspaceContext.workspace.projects.first?.guid
         projects = request.workspaceContext.workspace.projects.map {
-            ProjectMetadata(
+            let settings = $0.guid == firstProjectGUID ? request.buildRequestContext.getCachedSettings(request.buildRequest.parameters, project: $0) : nil
+            return ProjectMetadata(
                 name: $0.name,
-                macroConfigSignature: $0.guid == firstProjectGUID ? request.buildRequestContext.getCachedSettings(request.buildRequest.parameters, project: $0).inputPathsAffectingSettingsSignature : nil)
+                macroConfigSignature: settings?.inputPathsAffectingSettingsSignature,
+                selectedSDKPaths: settings?.selectedSDKPaths)
         }
         systemInfo = request.workspaceContext.systemInfo
         userInfo = request.workspaceContext.userInfo?.filteredUserInfoForSignature
