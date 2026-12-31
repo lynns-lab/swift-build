@@ -16,16 +16,16 @@ import SWBProtocol
 ///
 /// The event stream is infinite (consumer finished) by design.
 final class SWBChannel {
-    let service: SWBBuildService
+    let connection: SWBBuildServiceConnection
     let stream: AsyncStream<(any Message)?>
     private let channel: UInt64
 
-    init(service: SWBBuildService) {
-        self.service = service
+    init(connection: SWBBuildServiceConnection) {
+        self.connection = connection
         let (stream, continuation) = AsyncStream<(any Message)?>.makeStream()
         self.stream = stream
-        self.channel = service.openChannel(handler: {
-            if case .terminated = continuation.yield($0) {
+        self.channel = connection.openMessageChannel(handler: { _, message in
+            if case .terminated = continuation.yield(message) {
                 continuation.finish()
             }
         })
@@ -36,10 +36,10 @@ final class SWBChannel {
     }
 
     func send(_ message: any SessionChannelMessage) async -> any Message {
-        await service.send(message)
+        await connection.send(message)
     }
 
     deinit {
-        service.closeChannel(channel)
+        connection.close(channel: channel)
     }
 }

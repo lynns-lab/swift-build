@@ -46,8 +46,8 @@ public final class SWBBuildServiceSession: Sendable {
     /// The unique ID that was provided by the service, to refer to the session.
     public let uid: String
 
-    /// An opaque identifier representing the lifetime of the specific service connection instance with which this session was created.
-    private let connectionUUID: Foundation.UUID
+    /// The connection that allocated this session handle.
+    internal let connection: SWBBuildServiceConnection
 
     /// An object that keeps track of build operations and macro evaluation scopes created by the session in order to ensure they are properly torn down when the session is closed.
     ///
@@ -120,7 +120,7 @@ public final class SWBBuildServiceSession: Sendable {
 
     private let closed = SWBMutex(false)
 
-    init(name: String, uid: String, service: SWBBuildService) {
+    init(name: String, uid: String, service: SWBBuildService, connection: SWBBuildServiceConnection) {
         // Check parameters.
         precondition(name != "")
         precondition(uid != "")
@@ -128,7 +128,7 @@ public final class SWBBuildServiceSession: Sendable {
         self.service = service
         self.name = name
         self.uid = uid
-        self.connectionUUID = service.connectionUUID
+        self.connection = connection
     }
 
     deinit {
@@ -146,7 +146,7 @@ public final class SWBBuildServiceSession: Sendable {
 
     /// Whether or not the underlying service subprocess is currently terminated or a previous termination has invalidated the session.
     public var terminated: Bool {
-        return service.terminated || service.connectionUUID != connectionUUID
+        return service.terminated || service.connectionUUID != connection.uuid
     }
 
     /// Wait for background I/O operations to finish (for testing).
@@ -208,7 +208,7 @@ public final class SWBBuildServiceSession: Sendable {
 
     /// Releases a build description. The session is allowed to keep build descriptions no longer retained by the client in caches, but will never evict one which is currently retained.
     public func releaseBuildDescription(id: SWBBuildDescriptionID) async {
-        _ = await service.send(ReleaseBuildDescriptionRequest(sessionHandle: self.uid, buildDescriptionID: BuildDescriptionID(id)))
+        _ = await connection.send(ReleaseBuildDescriptionRequest(sessionHandle: self.uid, buildDescriptionID: BuildDescriptionID(id)))
     }
 
     public func generateIndexingFileSettings(for request: SWBBuildRequest, targetID: String, filePath: String?, outputPathOnly: Bool, delegate: any SWBIndexingDelegate) async throws -> SWBIndexingFileSettings {
@@ -683,7 +683,7 @@ public struct SWBToolchainIdentifier {
 
 extension SWBBuildServiceSession {
     private func handleDelegateMessageOnChannel<T: Message>(makeMessage: @Sendable @escaping (UInt64) -> any SessionChannelMessage, delegate: (any SWBPlanningOperationDelegate)?) async throws -> T? {
-        let replyChannel = service.openChannel()
+        let replyChannel = SWBChannel(connection: connection)
 
         // Creates a session message using the `makeMessage` closure and send it on the provided channel.
         let response = await replyChannel.send(makeMessage)

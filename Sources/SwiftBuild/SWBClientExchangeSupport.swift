@@ -39,10 +39,10 @@ fileprivate extension Processes.ExitStatus {
 
 @discardableResult func handle(message: ExternalToolExecutionRequest, session: SWBBuildServiceSession, delegate: (any SWBPlanningOperationDelegate)?) async -> any Message {
     guard let delegate else {
-        return await session.service.send(ErrorResponse("No delegate for response."))
+        return await session.connection.send(ErrorResponse("No delegate for response."))
     }
 
     let result = await Result { try await delegate.executeExternalTool(commandLine: message.commandLine, workingDirectory: message.workingDirectory?.str, environment: message.environment) }
     let reply = ExternalToolExecutionResponse(sessionHandle: message.sessionHandle, exchangeHandle: message.exchangeHandle, value: result.map(ExternalToolResult.init).mapError { .error("\($0)") })
-    return await session.service.send(reply)
+    return await session.connection.send(reply)
 }
