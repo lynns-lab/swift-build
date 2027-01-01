@@ -27,6 +27,13 @@ import SWBLibc
     static var name: String { get }
 }
 
+// Keep extension order stable across process executions.
+private func sortedExtensions(_ extensions: [any Sendable]) -> [any Sendable] {
+    extensions.sorted {
+        String(reflecting: type(of: $0)) < String(reflecting: type(of: $1))
+    }
+}
+
 /// A very basic Swift plugin manager.
 ///
 /// This manager works by using a *very* minimal API between the service and the plugins, only the PluginManager itself is passed to the plugins (as an opaque pointer). All actual plugging then can happen using real Swift APIs between the plugin manager and the plugins.
@@ -52,7 +59,7 @@ import SWBLibc
     /// The set of registered extension points.
     private var extensionPoints: [String: any ExtensionPoint] = [:]
 
-    fileprivate private(set) var extensions: [Ref<any ExtensionPoint>: [any Sendable]] = [:]
+    fileprivate private(set) var extensions: [ObjectIdentifier: [any Sendable]] = [:]
 
     private let pluginLoadingFilter: (_ identifier: String) -> Bool
 
@@ -172,23 +179,14 @@ import SWBLibc
     }
 
     private func _register<T: ExtensionPoint>(_ extensionPoint: T, _ instance: T.ExtensionProtocol) {
-        extensions[Ref(extensionPoint), default: []].append(instance)
+        extensions[ObjectIdentifier(type(of: extensionPoint)), default: []].append(instance)
     }
 
     /// Returns the registered extensions for the specified extension point.
     ///
     /// - note: The order of the returned list is undefined, but guaranteed to stable across process executions.
     public func extensions<T: ExtensionPoint>(of extensionPoint: T.Type) -> [T.ExtensionProtocol] {
-        // Guarantee stability across process executions by sorting on the type description.
-        let collected: [any Sendable] = extensions.flatMap { key, value in
-            if type(of: key.instance) == extensionPoint {
-                return value
-            }
-            return []
-        }
-        return collected.sorted {
-            String(reflecting: type(of: $0)) < String(reflecting: type(of: $1))
-        } as! [T.ExtensionProtocol]
+        sortedExtensions(extensions[ObjectIdentifier(extensionPoint)] ?? []) as! [T.ExtensionProtocol]
     }
 
     /// Finalizes the loading process by returning a read-only interface to the plugin manager which prevents further loading.
@@ -207,12 +205,12 @@ public protocol PluginManager: Sendable {
 private final class ImmutablePluginManager: Sendable, PluginManager {
     private let loadedPlugins: [String: Path]
     public let loadingDiagnostics: [Diagnostic]
-    private let extensions: [Ref<any ExtensionPoint>: [any Sendable]]
+    private let extensions: [ObjectIdentifier: [any Sendable]]
 
     @PluginExtensionSystemActor public init(pluginManager: MutablePluginManager) {
         self.loadedPlugins = pluginManager.loadedPlugins
         self.loadingDiagnostics = pluginManager.loadingDiagnostics
-        self.extensions = pluginManager.extensions
+        self.extensions = pluginManager.extensions.mapValues(sortedExtensions)
     }
 
     public var pluginsByIdentifier: [String: any CommonPlugin] {
@@ -220,16 +218,7 @@ private final class ImmutablePluginManager: Sendable, PluginManager {
     }
 
     public func extensions<T: ExtensionPoint>(of extensionPoint: T.Type) -> [T.ExtensionProtocol] {
-        // Guarantee stability across process executions by sorting on the type description.
-        let collected: [any Sendable] = extensions.flatMap { key, value in
-            if type(of: key.instance) == extensionPoint {
-                return value
-            }
-            return []
-        }
-        return collected.sorted {
-            String(reflecting: type(of: $0)) < String(reflecting: type(of: $1))
-        } as! [T.ExtensionProtocol]
+        (extensions[ObjectIdentifier(extensionPoint)] ?? []) as! [T.ExtensionProtocol]
     }
 }
 
