@@ -283,7 +283,7 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
             }
             try await tester.checkBuild(parameters: parameters, runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
                 results.checkNoDiagnostics()
-                #expect(results.getTasks(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal")).count == archs.count)
+                results.checkTaskExists(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
                 #expect(results.getTasks(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal")).count == archs.count)
             }
             let thin = BuildParameters(configuration: "Debug", overrides: ["ARCHS": "arm64", "ONLY_ACTIVE_ARCH": "NO"])
@@ -302,6 +302,8 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                         results.checkNoDiagnostics()
                     }
                 }
+                let product = root.join("Project/build/UninstalledProducts/macosx/Inner.objlib")
+                #expect(try tester.fs.listdir(product).sorted() == archs)
             }
         }
     }

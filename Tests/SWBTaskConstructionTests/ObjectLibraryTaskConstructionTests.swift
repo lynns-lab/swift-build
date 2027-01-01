@@ -198,6 +198,35 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         }
     }
 
+    @Test(.requireSDKs(.macOS))
+    func installObjectLibraryWithTripleIndexedSlices() async throws {
+        let project = TestProject("Project", groupTree: TestGroup("Sources", children: [TestFile("value.c")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: [
+                "PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGNING_ALLOWED": "NO",
+                "USE_TRIPLE_INDEXED_SLICES": "YES", "INSTALL_MODE_FLAG": "755",
+                "TARGET_TRIPLES": "arm64-apple-ios18.0-macabi",
+            ]),
+        ], targets: [
+            TestStandardTarget("Library", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["TARGET_TRIPLES": "arm64-apple-macos15.0 arm64-apple-ios18.0-macabi x86_64-apple-macos15.0", "SKIP_INSTALL": "NO", "INSTALL_PATH": "/usr/local/lib"]),
+            ], buildPhases: [TestSourcesBuildPhase(["value.c"])]),
+            TestStandardTarget("Client", type: .staticLibrary, buildPhases: [
+                TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Library"))]),
+            ], dependencies: ["Library"]),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), project)
+        await tester.checkBuild(BuildParameters(action: .install, configuration: "Debug"), runDestination: .macOS, targetName: "Client", fs: localFS) { results in
+            results.checkTask(.matchTargetName("Library"), .matchRuleType("SetMode")) { task in
+                results.checkTaskFollows(task, .matchRuleType("AssembleObjectLibrary"))
+            }
+            results.checkTask(.matchTargetName("Client"), .matchRuleType("Libtool")) { task in
+                task.checkCommandLineMatches([.anySequence, .suffix("/Library.objlib/arm64-apple-ios-macabi/args.resp"), .anySequence])
+            }
+            results.checkNoTask(.matchTargetName("Library"), .matchRuleType("CreateUniversalBinary"))
+            results.checkNoDiagnostics()
+        }
+    }
+
     @Test(.requireSDKs(.macOS), arguments: [DependencyScope.workspace, .buildRequest])
     func nestedObjectLibraryInputs(dependencyScope: DependencyScope) async throws {
         let settings = try await [
@@ -368,7 +397,11 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                         }
                     }
                     let slice = dependencyScope == .buildRequest ? "/\(results.runDestinationTargetArchitecture)" : ""
-                    #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib\(slice)/args.resp"))
+                    let response = "/tmp/Test/Package/Prebuilt.objlib\(slice)/args.resp"
+                    #expect(arguments.contains("@" + response))
+                    if dependencyScope == .buildRequest {
+                        #expect(task.inputs.contains { $0.path.str == response })
+                    }
                     #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp") == (variant == "normal"))
                     task.checkCommandLineMatches([.anySequence, .suffix("/Inner\(suffix).objlib/args.resp"), .anySequence, "-lSupport", .anySequence])
                     let modules = arguments.filter { $0.hasSuffix("/Inner.swiftmodule") }

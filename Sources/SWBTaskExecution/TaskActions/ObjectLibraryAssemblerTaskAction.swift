@@ -23,6 +23,22 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
         @Argument var inputs: [Path]
         @Option var output: Path
         @Option var linkerResponseFileFormat: ResponseFileFormat
+        @Option var slice: [String] = []
+        @Option var inputCount: [Int] = []
+
+        func validate() throws {
+            guard !slice.isEmpty || !inputCount.isEmpty else { return }
+            guard slice.count == inputCount.count, Set(slice).count == slice.count,
+                  slice.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && Path($0).basename == $0 }) else {
+                throw ValidationError("Expected one input count per distinct slice directory.")
+            }
+            var remaining = inputs.count
+            for count in inputCount {
+                guard count > 0 && count <= remaining else { throw ValidationError("Invalid slice input count.") }
+                remaining -= count
+            }
+            guard remaining == 0 else { throw ValidationError("Expected a slice for every input.") }
+        }
     }
 
     override public func performTaskAction(
@@ -34,48 +50,64 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
     ) async -> CommandResult {
         do {
             let options = try Options.parse(Array(task.commandLineAsStrings.dropFirst()))
-            try? executionDelegate.fs.remove(options.output)
-            try executionDelegate.fs.createDirectory(options.output, recursive: true)
-
-            // Reserve generated names too. Later duplicates can resume at the first untried suffix.
-            var nextSuffixByName: [String: Int] = [:]
-            var inputsWithDestinations: [(source: Path, destination: String)] = []
-
-            // Process each input to determine its destination name
-            for input in options.inputs {
-                // Always use lowercase basenames to avoid collisions on case-insensitive filesystems
-                let basename = Path(input.basename.lowercased())
-                var destinationName = basename.str
-                if var count = nextSuffixByName[destinationName] {
-                    let nameWithoutSuffix = basename.basenameWithoutSuffix
-                    let suffix = basename.fileSuffix  // Includes the dot
-                    repeat {
-                        destinationName = "\(nameWithoutSuffix)-\(count)\(suffix)"
-                        count += 1
-                    } while nextSuffixByName[destinationName] != nil
-                    nextSuffixByName[basename.str] = count
-                }
-
-                nextSuffixByName[destinationName] = 1
-                inputsWithDestinations.append((source: input, destination: destinationName))
+            let fs = executionDelegate.fs
+            if fs.isDirectory(options.output) {
+                try fs.removeDirectory(options.output)
+            } else if fs.exists(options.output) {
+                try fs.remove(options.output)
             }
-
-            // Copy files with their resolved destination names
-            for item in inputsWithDestinations {
-                let destinationPath = options.output.join(item.destination)
-                try executionDelegate.fs.copy(item.source, to: destinationPath)
+            var inputs = options.inputs[...]
+            if options.slice.isEmpty {
+                try assemble(inputs, at: options.output, format: options.linkerResponseFileFormat, fs: fs)
             }
-
-            // Build args array with flattened paths
-            let args = inputsWithDestinations.map { item in
-                options.output.join(item.destination).strWithPosixSlashes
+            for (name, count) in zip(options.slice, options.inputCount) {
+                try assemble(inputs.prefix(count), at: options.output.join(name), format: options.linkerResponseFileFormat, fs: fs)
+                inputs = inputs.dropFirst(count)
             }
-
-            try executionDelegate.fs.write(options.output.join("args.resp"), contents: ByteString(encodingAsUTF8: ResponseFiles.responseFileContents(args: args, format: options.linkerResponseFileFormat)))
             return .succeeded
         } catch {
             outputDelegate.emitError("\(error)")
             return .failed
         }
+    }
+
+    private func assemble(_ inputs: ArraySlice<Path>, at output: Path, format: ResponseFileFormat, fs: any FSProxy) throws {
+        try fs.createDirectory(output, recursive: true)
+
+        // Reserve generated names too. Later duplicates can resume at the first untried suffix.
+        var nextSuffixByName: [String: Int] = [:]
+        var inputsWithDestinations: [(source: Path, destination: String)] = []
+
+        // Process each input to determine its destination name
+        for input in inputs {
+            // Always use lowercase basenames to avoid collisions on case-insensitive filesystems
+            let basename = Path(input.basename.lowercased())
+            var destinationName = basename.str
+            if var count = nextSuffixByName[destinationName] {
+                let nameWithoutSuffix = basename.basenameWithoutSuffix
+                let suffix = basename.fileSuffix  // Includes the dot
+                repeat {
+                    destinationName = "\(nameWithoutSuffix)-\(count)\(suffix)"
+                    count += 1
+                } while nextSuffixByName[destinationName] != nil
+                nextSuffixByName[basename.str] = count
+            }
+
+            nextSuffixByName[destinationName] = 1
+            inputsWithDestinations.append((source: input, destination: destinationName))
+        }
+
+        // Copy files with their resolved destination names
+        for item in inputsWithDestinations {
+            let destinationPath = output.join(item.destination)
+            try fs.copy(item.source, to: destinationPath)
+        }
+
+        // Build args array with flattened paths
+        let args = inputsWithDestinations.map { item in
+            output.join(item.destination).strWithPosixSlashes
+        }
+
+        try fs.write(output.join("args.resp"), contents: ByteString(encodingAsUTF8: ResponseFiles.responseFileContents(args: args, format: format)))
     }
 }

@@ -845,8 +845,8 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
                 let product = scope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(scope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
                 if outputs.contains(product) { return true }
                 guard scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" else { return false }
-                return outputs.contains(product.join("args.resp")) || scope.evaluate(BuiltinMacros.ARCHS_BASE).contains { arch in
-                    outputs.contains(product.join(arch)) || outputs.contains(product.join(arch).join("args.resp"))
+                return outputs.contains(product.join("args.resp")) || scope.evaluate(BuiltinMacros.SLICES).contains { slice in
+                    outputs.contains(product.join(slice)) || outputs.contains(product.join(slice).join("args.resp"))
                 }
             }
             let triples = triplesForStrings(scope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE)) {
@@ -1706,7 +1706,12 @@ extension TaskProducerContext {
         let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
         let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
         let arch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
-        let slice = try variantScope.subscope(bindingTripleForArch: arch)
+        let slice: MacroEvaluationScope
+        if producer.evaluate(BuiltinMacros.USE_TRIPLE_INDEXED_SLICES) {
+            slice = try variantScope.subscope(bindingTriple: LLVMTriple(scope.evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE)))
+        } else {
+            slice = try variantScope.subscope(bindingTripleForArch: arch)
+        }
         let library = FrameworksPhaseResolver(context: self, settings: settings, scope: slice, producer: target)
         var aliases = settings.objectLibraryPaths(for: variant)
         let outputs = globalProductPlan.plannedProductOutputs[target]
@@ -1729,12 +1734,17 @@ extension TaskProducerContext {
         )
         // A scoped build can reuse a multi-architecture product even when the
         // current request selects only one architecture. Scripts may supply a flat library.
-        let slices = aliases.map { $0.join(arch) }
+        let sliceName = slice.evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED)
+        let slices = aliases.map { $0.join(sliceName) }
         let directory = (slices + aliases).first { path in
-            if let outputs { return outputs.contains(path) || outputs.contains(path.join("args.resp")) }
+            if let outputs {
+                if outputs.contains(path.join("args.resp")) { return true }
+                guard outputs.contains(path) else { return false }
+                return !producer.evaluate(BuiltinMacros.SLICES).contains { outputs.contains(path.join($0)) }
+            }
             return library.configuredTarget == nil && hasPrebuiltObjectLibrary(at: path)
         }
-        let output = directory ?? (producer.evaluate(BuiltinMacros.ARCHS_BASE).count > 1 ? slices[0] : aliases[0])
+        let output = directory ?? (variantScope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE).count > 1 ? slices[0] : aliases[0])
         let response = output.join("args.resp")
         var inputs = [output]
         if outputs?.contains(response) ?? (directory != nil) {
