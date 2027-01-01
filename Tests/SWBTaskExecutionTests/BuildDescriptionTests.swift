@@ -371,13 +371,29 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
                         request = .newOrCached(planRequest, bypassActualTasks: false, useSynchronousBuildDescriptionSerialization: true, retain: retain)
                     }
                     let clientDelegate = MockTestTaskPlanningClientDelegate(hostOS: planRequest.workspaceContext.core.hostOperatingSystem)
-                    let info = try #require(try await manager.getNewOrCachedBuildDescription(request, clientDelegate: clientDelegate, constructionDelegate: MockTestBuildDescriptionConstructionDelegate()))
+                    @Sendable func load(_ delegate: MockTestBuildDescriptionConstructionDelegate = .init()) async throws -> BuildDescriptionRetrievalInfo {
+                        try #require(try await manager.getNewOrCachedBuildDescription(request, clientDelegate: clientDelegate, constructionDelegate: delegate))
+                    }
+                    let info: BuildDescriptionRetrievalInfo
                     if retain, expectedSource == .new {
+                        let firstDelegate = MockTestBuildDescriptionConstructionDelegate()
+                        let secondDelegate = MockTestBuildDescriptionConstructionDelegate()
+                        async let first = load(firstDelegate)
+                        async let second = load(secondDelegate)
+                        let (a, b) = try await (first, second)
+                        #expect([firstDelegate, secondDelegate].compactMap(\.manifest).count == 1)
+                        let (created, reused) = firstDelegate.manifest != nil ? (a, b) : (b, a)
+                        #expect(reused.source == .inMemoryCache)
+                        #expect(reused.buildDescription === created.buildDescription)
+                        manager.releaseBuildDescription(id: reused.buildDescription.ID)
+                        info = created
                         if let previousID = retainedID {
                             #expect(previousID == info.buildDescription.ID)
                             manager.releaseBuildDescription(id: previousID)
                         }
                         retainedID = info.buildDescription.ID
+                    } else {
+                        info = try await load()
                     }
                     #expect(info.source == expectedSource)
 

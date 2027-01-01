@@ -122,6 +122,10 @@ package final class BuildDescriptionManager: Sendable {
 
     private let memoryCache: SWBMutex<MemoryCache>
 
+    /// Generating a description writes its manifest before publishing it in memory. Only one
+    /// request may load or regenerate the same signature at a time, even under cache pressure.
+    private let loadQueues = ScopedKeepAliveCache(Cache<BuildDescriptionSignature, AsyncOperationQueue>())
+
     /// The last build plan request. Used to generate a diff of the current plan for debugging purposes.
     private let lastBuildPlanRequest: SWBMutex<BuildPlanRequest?> = .init(nil)
 
@@ -431,38 +435,31 @@ package final class BuildDescriptionManager: Sendable {
             if let cached, request.retain {
                 releaseBuildDescription(id: cached.ID)
             }
-            // No in-memory build description, attempt to load it from the on-disk cache, and fallback to building
-            // otherwise.
-            let loaded: (buildDescription: BuildDescription, source: BuildDescriptionRetrievalSource)
             do {
-                loaded = try await constructionDelegate.withActivity(ruleInfo: "CreateBuildDescription", executionDescription: "Create build description", signature: signature, target: nil, parentActivity: nil) { activity in
-                    return try await ActivityID.$buildDescriptionActivity.withValue(activity) {
-                        return try await loadBuildDescription(request: request, signature: signature, onDiskPath: buildDescriptionPath, clientDelegate: clientDelegate, constructionDelegate: constructionDelegate, activity: activity)
+                (buildDescription, source) = try await loadQueues.keepAlive {
+                    let queue = loadQueues.getOrInsert(signature) { AsyncOperationQueue(concurrentTasks: 1) }
+                    return try await queue.withOperation {
+                        let loaded: (buildDescription: BuildDescription, source: BuildDescriptionRetrievalSource)
+                        if let replacement = memoryCache.withLock({ $0[signature] }), replacement !== cached, replacement.isValidFor(request: request, managerFS: fs) {
+                            loaded = (replacement, .inMemoryCache)
+                        } else {
+                            loaded = try await constructionDelegate.withActivity(ruleInfo: "CreateBuildDescription", executionDescription: "Create build description", signature: signature, target: nil, parentActivity: nil) { activity in
+                                try await ActivityID.$buildDescriptionActivity.withValue(activity) {
+                                    try await loadBuildDescription(request: request, signature: signature, onDiskPath: buildDescriptionPath, clientDelegate: clientDelegate, constructionDelegate: constructionDelegate, activity: activity)
+                                }
+                            }
+                        }
+
+                        // Perform potentially costly evictions at elevated priority.
+                        await _Concurrency.Task(priority: .userInitiated) {
+                            memoryCache.withLock { $0.store(loaded.buildDescription, for: request) }
+                        }.value
+                        return loaded
                     }
                 }
             } catch is CancellationError {
                 return nil
             }
-
-            // Update in-memory cache (since we either loaded it off disk or created a new description).
-            // Do this at elevated priority to ensure any cache evictions that insertion will perform are done promptly and don't delay other work.
-            (buildDescription, source) = await _Concurrency.Task(priority: .userInitiated) {
-                var observed = cached
-                var selected = loaded
-                // If a load or regeneration raced with a replacement, validate the replacement outside the lock
-                // and publish only if it is still current. Use the same result for retention and the caller.
-                while let replacement = memoryCache.withLock({ cache -> BuildDescription? in
-                    if let current = cache[signature], current !== observed {
-                        return current
-                    }
-                    cache.store(selected.buildDescription, for: request)
-                    return nil
-                }) {
-                    observed = replacement
-                    selected = replacement.isValidFor(request: request, managerFS: fs) ? (replacement, .inMemoryCache) : loaded
-                }
-                return selected
-            }.value
         }
 
         if case .newOrCached = request {
