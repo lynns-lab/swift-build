@@ -145,14 +145,18 @@ final class WorkspaceSettingsCache: Sendable {
         }
     }
 
-    private let boundPropertiesCache = HeavyCache<SettingsBoundPropertiesCacheKey, Lazy<SettingsBoundPropertiesResult>>(timeToLive: Tuning.workspaceSettingsCacheTTL)
+    private let boundPropertiesCache = ScopedKeepAliveCache(HeavyCache<SettingsBoundPropertiesCacheKey, Lazy<SettingsBoundPropertiesResult>>(timeToLive: Tuning.workspaceSettingsCacheTTL))
 
     func keepAlive<R>(_ f: () throws -> R) rethrows -> R {
-        try settingsCache.keepAlive(f)
+        try settingsCache.keepAlive {
+            try boundPropertiesCache.keepAlive(f)
+        }
     }
 
     func keepAlive<R>(_ f: () async throws -> R) async rethrows -> R {
-        try await settingsCache.keepAlive(f)
+        try await settingsCache.keepAlive {
+            try await boundPropertiesCache.keepAlive(f)
+        }
     }
 
     /// Get the cached parse information for an `xcconfig` file.
