@@ -71,14 +71,21 @@ import SWBMacro
         let Y = try namespace.declareStringMacro("Y")
         var table = MacroValueAssignmentTable(namespace: namespace)
         table.push(X, literal: "base")
+        #expect(!table.containsCondition(for: platform))
         table.push(X, literal: "ios", conditions: MacroConditionSet(conditions: [MacroCondition(parameter: platform, valuePattern: "ios")]))
+        table.push(X, namespace.parseString("$(inherited)-suffix"))
+        #expect(table.containsCondition(for: platform))
+        let ios = table.bindConditionParameter(platform, PrefixCondition(prefix: "ios"))
+        #expect(MacroEvaluationScope(table: ios).evaluate(X) == "ios-suffix")
+        #expect(!ios.containsCondition(for: platform))
         table.push(X, literal: "macos", conditions: MacroConditionSet(conditions: [MacroCondition(parameter: platform, valuePattern: "macos")]))
         table.push(Y, literal: "watchos", conditions: MacroConditionSet(conditions: [MacroCondition(parameter: platform, valuePattern: "watchos")]))
 
         let bound = table.bindConditionParameter(platform, PrefixCondition(prefix: "mac"))
         #expect(MacroEvaluationScope(table: bound).evaluate(X) == "macos")
-        #expect(bound.lookupMacro(X)?.next?.expression.stringRep == "base")
-        #expect(bound.lookupMacro(X)?.next?.next == nil)
+        #expect(bound.lookupMacro(X)?.next?.expression.stringRep == "$(inherited)-suffix")
+        #expect(bound.lookupMacro(X)?.next?.next?.expression.stringRep == "base")
+        #expect(bound.lookupMacro(X)?.next?.next?.next == nil)
         #expect(bound.lookupMacro(Y)?.conditions == MacroConditionSet(conditions: [MacroCondition(parameter: platform, valuePattern: "watchos")]))
     }
 }

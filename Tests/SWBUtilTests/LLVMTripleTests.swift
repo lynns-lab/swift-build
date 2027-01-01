@@ -216,8 +216,10 @@ import SWBUtil
         #expect(throws: LLVMTripleError.self) {
             try LLVMTriple("apple-macos27.0")
         }
-        #expect(throws: LLVMTripleError.self) {
-            try LLVMTriple("-apple-macos27.0-macabi")
+        for malformed in ["-apple-macos27.0-macabi", "arm64--ios", "arm64-apple--simulator", "arm64-apple-ios-", "arm64-apple-ios-simulator-extra"] {
+            #expect(throws: LLVMTripleError.self) {
+                try LLVMTriple(malformed)
+            }
         }
 
         // Multiple versions.

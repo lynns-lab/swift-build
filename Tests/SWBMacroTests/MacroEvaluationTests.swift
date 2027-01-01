@@ -54,6 +54,20 @@ import SWBTestSupport
         #expect(table1.lookupMacro(aStringDecl)!.next!.next!.expression === aStringExpr1)
         #expect(table1.lookupMacro(aStringDecl)!.next!.next!.next == nil)
 
+        let child = MacroNamespace(parent: namespace, debugDescription: "child")
+        var childTable = MacroValueAssignmentTable(namespace: child)
+        childTable.pushContentsOf(table1)
+        childTable.push(aStringDecl, aStringExpr3)
+        #expect(childTable.namespace === child)
+        #expect(MacroEvaluationScope(table: childTable).evaluate(aStringDecl) == "Hello Macros!!")
+        #expect(MacroEvaluationScope(table: table1).evaluate(aStringDecl) == "Hello Macros!")
+
+        var shadowed = table2
+        shadowed.pushContentsOf(table1, keepingShadowedAssignments: true)
+        #expect(shadowed.lookupMacro(aStringDecl)?.next?.next?.next?.expression === aStringExpr3)
+        shadowed.pushContentsOf(table1)
+        #expect(shadowed.lookupMacro(aStringDecl)?.next?.next?.next == nil)
+
         // Check the table dump.
         let dump = table1.dump()
         let expectedSubstring = "'$(inherited)!' -> 'Hello $(inherited)' -> 'Macros'"

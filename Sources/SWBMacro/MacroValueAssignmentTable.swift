@@ -101,8 +101,12 @@ public struct MacroValueAssignmentTable: Serializable, Sendable {
     /// Adds a mapping from each of the macro-to-value mappings in `otherTable`, inserting them ahead of any already existing assignments in the receiving table.  The other table isn’t affected in any way (in particular, no reference is kept from the receiver to the other table).
     /// - parameter keepingShadowedAssignments: Keep the receiver's assignments that `otherTable` shadows, as pushing them one at a time does. Evaluation doesn't need them, but code that walks a table's assignments does.
     public mutating func pushContentsOf(_ otherTable: MacroValueAssignmentTable, keepingShadowedAssignments: Bool = false) {
-        for (macro, firstAssignment) in otherTable.valueAssignments {
-            valueAssignments[macro] = insertCopiesOfMacroValueAssignmentNodes(firstAssignment, inFrontOf: valueAssignments[macro], keepingShadowedAssignments: keepingShadowedAssignments)
+        if valueAssignments.isEmpty {
+            valueAssignments = otherTable.valueAssignments
+            return
+        }
+        valueAssignments.merge(otherTable.valueAssignments) { existing, incoming in
+            insertCopiesOfMacroValueAssignmentNodes(incoming, inFrontOf: existing, keepingShadowedAssignments: keepingShadowedAssignments)
         }
     }
 
@@ -119,6 +123,17 @@ public struct MacroValueAssignmentTable: Serializable, Sendable {
     /// Returns `true` if the table contains no entries.
     public var isEmpty: Bool {
         return valueAssignments.isEmpty
+    }
+
+    package func containsCondition(for parameter: MacroConditionParameter) -> Bool {
+        for head in valueAssignments.values {
+            var next: MacroValueAssignment? = head
+            while let assignment = next {
+                if assignment.conditions?[parameter] != nil { return true }
+                next = assignment.next
+            }
+        }
+        return false
     }
 
     public func location(of macro: MacroDeclaration) -> MacroValueAssignmentLocation? {
@@ -175,7 +190,7 @@ public struct MacroValueAssignmentTable: Serializable, Sendable {
             return result
         }
 
-        var table = MacroValueAssignmentTable(namespace: namespace)
+        var table = self
         // Go through the assignments
         // The `firstAssignment` is the head of a linked list of assignments, each of which might have a condition set.
         for (macro, firstAssignment) in valueAssignments {
@@ -194,16 +209,11 @@ public struct MacroValueAssignmentTable: Serializable, Sendable {
                 }
             }
 
-            // Find the effective condition value for this macro, if there is one.
             guard let effectiveConditionValueIndex else {
-                // None of the assignments are conditioned on the parameter, so there's nothing to bind for this list of assignments.
-                table.valueAssignments[macro] = firstAssignment
                 continue
             }
 
-            // We only get this far if a condition value matches one of the conditions for the given parameter for at least one of the assignments.  This means that we have some actual binding to do.
-
-            // Local function to push a chain of assignments while evaluating and binding any assignment that is conditioned on the specified parameter.
+            // Rebuild only the matching chains, sharing the rest with the original table.
             var assignments: [MacroValueAssignment] = []
             var current: MacroValueAssignment? = firstAssignment
             while let currentAssignment = current {
@@ -211,25 +221,17 @@ public struct MacroValueAssignmentTable: Serializable, Sendable {
                 current = currentAssignment.next
             }
 
-            // Process in reverse order to ensure assignments are pushed in the same order as the original list.
+            var head: MacroValueAssignment?
             for assignment in assignments.reversed() {
-                // Evaluate the condition for the parameter we're binding (if any).
+                var remainingConditions = assignment.conditions
                 if let conditions = assignment.conditions, let condition = conditions[parameter] {
-                    // Assignment is conditioned on the specified parameter; we need to evaluate it in order to decide what to do.
-                    if evaluateConditionCached(conditionValueIndex: effectiveConditionValueIndex, condition: condition) == true {
-                        // Condition evaluates to true, so we push an assignment with a condition set that excludes the condition.
-                        let filteredConditions = conditions.conditions.filter{ $0.parameter != parameter }
-                        table.push(macro, assignment.expression, conditions: filteredConditions.isEmpty ? nil : MacroConditionSet(conditions: filteredConditions), locationRef: assignment._location)
-                    }
-                    else {
-                        // Condition evaluates to false, so we elide the assignment.
-                    }
+                    guard evaluateConditionCached(conditionValueIndex: effectiveConditionValueIndex, condition: condition) else { continue }
+                    let filtered = conditions.conditions.filter { $0.parameter != parameter }
+                    remainingConditions = filtered.isEmpty ? nil : MacroConditionSet(conditions: filtered)
                 }
-                else {
-                    // Assignment isn't conditioned on the specified parameter, so we just push it as-is.
-                    table.push(macro, assignment.expression, conditions: assignment.conditions, locationRef: assignment._location)
-                }
+                head = MacroValueAssignment(expression: assignment.expression, conditions: remainingConditions, next: head, locationRef: assignment._location)
             }
+            table.valueAssignments[macro] = head
         }
         return table
     }
@@ -512,51 +514,22 @@ package struct InternedMacroValueAssignmentLocation: Serializable, Sendable {
 
 
 @inline(__always)
-private func insertCopiesOfMacroValueAssignmentNodes(_ srcAsgn: MacroValueAssignment, inFrontOf dstAsgn: MacroValueAssignment?, keepingShadowedAssignments: Bool = false) -> MacroValueAssignment {
-    struct PendingMacroValueAssignment {
-        let expression: MacroExpression
-        let conditions: MacroConditionSet?
-        let locationRef: InternedMacroValueAssignmentLocation?
-    }
-
-    // If we aren't inserting in front of anything, we can preserve the input as is.
-    //
-    // This is a very important optimization as it ensures that inserting a pre-bound table into an otherwise empty table will avoid duplicating assignments.
-    if dstAsgn == nil {
-        return srcAsgn
-    }
-
-    // If the source list contains a literal, we know evaluation will never look past it -- thus we can bypass the append entirely and share the node.
-    if !keepingShadowedAssignments && srcAsgn.containsUnconditionalLiteralInChain {
-        return srcAsgn
-    }
-
-    var currentAssignment: MacroValueAssignment? = srcAsgn
-    var newAssignments: [PendingMacroValueAssignment] = []
-    // First traverse srcAsgn, adding to the list
-    while let current = currentAssignment {
-        newAssignments.append(PendingMacroValueAssignment(expression: current.expression, conditions: current.conditions, locationRef: current._location))
-        currentAssignment = current.next
-    }
-
-    var newCurrent: MacroValueAssignment? = dstAsgn
-    for i in newAssignments.indices.reversed() {
-        let assignment = MacroValueAssignment(expression: newAssignments[i].expression, conditions: newAssignments[i].conditions, next: newCurrent, locationRef: newAssignments[i].locationRef)
-        newCurrent = assignment
-    }
-    return newCurrent!
-}
-
-private extension MacroValueAssignment {
-    /// Returns true if unconditional assignment in the list is a literal.
-    var containsUnconditionalLiteralInChain: Bool {
-        var currentAssignment: MacroValueAssignment? = self
-        while let current = currentAssignment {
-            if current.expression.isLiteral && current.conditions == nil {
-                return true
-            }
-            currentAssignment = current.next
+private func insertCopiesOfMacroValueAssignmentNodes(_ source: MacroValueAssignment, inFrontOf destination: MacroValueAssignment, keepingShadowedAssignments: Bool) -> MacroValueAssignment {
+    var pending: [MacroValueAssignment] = []
+    var current = source
+    while true {
+        // An unconditional literal shadows the entire destination chain.
+        if !keepingShadowedAssignments && current.expression.isLiteral && current.conditions == nil {
+            return source
         }
-        return false
+        guard let next = current.next else { break }
+        pending.append(current)
+        current = next
     }
+
+    var result = MacroValueAssignment(expression: current.expression, conditions: current.conditions, next: destination, locationRef: current._location)
+    for assignment in pending.reversed() {
+        result = MacroValueAssignment(expression: assignment.expression, conditions: assignment.conditions, next: result, locationRef: assignment._location)
+    }
+    return result
 }

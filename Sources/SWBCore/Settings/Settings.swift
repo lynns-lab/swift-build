@@ -3217,7 +3217,9 @@ private class SettingsBuilder: ProjectMatchLookup, TripleLookup {
 
         let sdkConditionalizedTable = table.bindConditionParameter(BuiltinMacros.sdkCondition, sdk.settingConditionValues)
 
-        if allowPlatformFilterCondition || forceAllowPlatformFilterCondition, let filter = PlatformFilter(createScope(sdkToUse: sdk)) {
+        if allowPlatformFilterCondition || forceAllowPlatformFilterCondition,
+           sdkConditionalizedTable.containsCondition(for: BuiltinMacros.platformCondition),
+           let filter = PlatformFilter(createScope(sdkToUse: sdk)) {
             push(sdkConditionalizedTable.bindConditionParameter(BuiltinMacros.platformCondition, PlatformFilterConditionParameterCondition(filter: filter)), .exported)
         } else {
             push(sdkConditionalizedTable, .exported)
