@@ -54,6 +54,17 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
             try localFS.write(output, contents: "one")
             let generated = headers.join("Generated")
             try localFS.createDirectory(generated)
+            let composed = headers.join("Caf\u{e9}")
+            let decomposed = headers.join("Cafe\u{301}")
+            try localFS.createDirectory(composed)
+            if !localFS.exists(decomposed) {
+                try localFS.createDirectory(decomposed)
+                for directory in [composed, decomposed] {
+                    let before = signature()
+                    try localFS.write(directory.join("Header.h"), contents: "")
+                    #expect(signature() != before)
+                }
+            }
             let listing = BuildOperation.moduleDirectoryListing(headers, fs: localFS, outputs: [])
             #expect(listing.directories.contains(generated))
             #expect(!listing.directories.contains(other))

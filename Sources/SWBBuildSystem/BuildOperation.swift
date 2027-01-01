@@ -969,7 +969,7 @@ package final class BuildOperation: BuildSystemOperation {
         let hash = InsecureHashContext()
         var directories = OrderedSet<Path>()
         var pending = [path]
-        var visited = Set<Path>()
+        var visited = Set<ByteString>()
         while let directory = pending.popLast() {
             let resolved = (try? fs.realpath(directory)) ?? directory
             // Keep the scanner's spelling. A link can point outside the scanned tree,
@@ -983,7 +983,8 @@ package final class BuildOperation: BuildSystemOperation {
             hash.add(number: resolved.str.utf8.count)
             hash.add(string: resolved.str)
             // Every alias contributes its destination, but enumerate each physical directory once.
-            guard visited.insert(resolved).inserted else { continue }
+            // Filesystems can distinguish canonically equivalent Unicode spellings.
+            guard visited.insert(ByteString(encodingAsUTF8: resolved.str)).inserted else { continue }
             guard let names = try? fs.listdir(directory) else {
                 // A removed directory must trigger a new scan, not prevent the scan from running.
                 hash.add(number: -1)

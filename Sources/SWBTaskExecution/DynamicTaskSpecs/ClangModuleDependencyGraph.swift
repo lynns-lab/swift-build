@@ -13,6 +13,7 @@
 import Foundation
 import Synchronization
 package import SWBCore
+import let SWBLLBuild.llbuildSupportsCheckingDirectoryDependenciesBeforeRunning
 package import SWBUtil
 
 /// Data structure that collects and records file and module dependencies for translation units.
@@ -28,7 +29,8 @@ package final class ClangModuleDependencyGraph {
 
     /// Bump when the dependencies registered with llbuild change. Scans, planning and module
     /// precompiles must all run once to replace the dependencies in an existing build database.
-    package static let dependencyRegistrationVersion = 3
+    /// Only llbuild with directory preflight support stores the per-scan markers.
+    package static let dependencyRegistrationVersion = llbuildSupportsCheckingDirectoryDependenciesBeforeRunning ? 4 : 3
 
     /// Represents the file and module dependencies for a single translation unit or module.
     package struct DependencyInfo: Serializable, Hashable, Sendable {
