@@ -1231,6 +1231,11 @@ struct SettingsBoundPropertiesCacheKey: Hashable, Sendable {
 }
 
 struct SettingsBoundPropertiesResult: Sendable {
+    var platform: Platform? { boundProperties.platform }
+    var sdk: SDK? { boundProperties.sdk }
+    var sdkVariant: SDKVariant? { boundProperties.sdkVariant }
+    var toolchains: [Toolchain] { boundProperties.toolchains }
+
     fileprivate let boundProperties: SettingsBuilder.BoundProperties
     fileprivate let errors: OrderedSet<String>
     fileprivate let warnings: OrderedSet<String>

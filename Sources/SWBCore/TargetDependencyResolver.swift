@@ -367,35 +367,29 @@ fileprivate extension TargetDependencyResolver {
 
         // Apply the superimposed overrides discovered while creating the dependency closure.
         // FIXME: We could simplify all of this if we refactor the discovery logic to have a single data structure as the source of truth, and construct the other data structures from it after performing this postprocessing.
-        var newAllTargets = OrderedSet<ConfiguredTarget>()
+        let superimposedSpecializations = await resolver.superimposedSpecializations
         var configuredTargetsToReplace = [ConfiguredTarget: ConfiguredTarget]()
-        // First build up a new dependency closure in allTargets.  Since this is a set, this will deduplicate any ConfiguredTargets which end up identical after the global overrides are applied..
         for configuredTarget in allTargets {
             if Task.isCancelled { break }
-            if let allSuperimposedSpecializations = await resolver.superimposedSpecializations[configuredTarget.target] {
+            if let allSuperimposedSpecializations = superimposedSpecializations[configuredTarget.target] {
                 var overridesToApply = [String: String]()
-                let settings = buildRequestContext.getCachedSettings(configuredTarget.parameters, target: configuredTarget.target)
+                let settings = buildRequestContext.getCachedSettingsBoundProperties(configuredTarget.parameters, target: configuredTarget.target)
                 for specialization in allSuperimposedSpecializations {
                     if let superimposedProperties = specialization.superimposedProperties, specialization.isCompatible(with: configuredTarget, settings: settings, buildRequestContext: buildRequestContext) {
                         // At this point we have some properties to apply to a target which is compatible with our specialization, so we add them to the overrides to apply.  This unifies overrides from potentially multiple specializations.
-                        overridesToApply.addContents(of: superimposedProperties.overrides(configuredTarget, settings))
+                        let fullSettings = buildRequestContext.getCachedSettings(configuredTarget.parameters, target: configuredTarget.target)
+                        overridesToApply.addContents(of: superimposedProperties.overrides(configuredTarget, fullSettings))
                     }
                 }
-                // If we have any overrides to apply, then do so, add the new ConfiguredTarget to the list, record that we should replace it elsewhere, and continue.
                 if !overridesToApply.isEmpty {
                     let newParameters = configuredTarget.parameters.mergingOverrides(overridesToApply)
-                    let newConfiguredTarget = ConfiguredTarget(parameters: newParameters, target: configuredTarget.target)
-                    newAllTargets.append(newConfiguredTarget)
-                    configuredTargetsToReplace[configuredTarget] = newConfiguredTarget
-                    continue
+                    configuredTargetsToReplace[configuredTarget] = ConfiguredTarget(parameters: newParameters, target: configuredTarget.target)
                 }
             }
-            // If we didn't apply any overrides, then add the original ConfiguredTarget.
-            newAllTargets.append(configuredTarget)
         }
-        allTargets = newAllTargets
         // Now replace configured targets in other structures.  Again, since these structures use dictionaries and sets, this will deduplicate any items in those structures.
         if !configuredTargetsToReplace.isEmpty {
+            allTargets = OrderedSet(allTargets.map { configuredTargetsToReplace[$0] ?? $0 })
             var newConfiguredTargetsByTarget = [Target: Set<ConfiguredTarget>]()
             for (target, configuredTargets) in await resolver.configuredTargetsByTarget {
                 var newConfiguredTargets = Set<ConfiguredTarget>()
@@ -437,9 +431,9 @@ fileprivate extension TargetDependencyResolver {
 
             // Order all configured targets per platform.
             var configuredTargetsPerPlatform = [Ref<Platform>?: [ConfiguredTarget]]()
-            var settingsForConfiguredTarget = [ConfiguredTarget: Settings]()
+            var settingsForConfiguredTarget = [ConfiguredTarget: SettingsBoundPropertiesResult]()
             for ct in configuredTargets {
-                let settings = buildRequestContext.getCachedSettings(ct.parameters, target: ct.target)
+                let settings = buildRequestContext.getCachedSettingsBoundProperties(ct.parameters, target: ct.target)
                 settingsForConfiguredTarget[ct] = settings
                 let platform = settings.platform.map({ Ref($0) })
                 if let configuredTargets = configuredTargetsPerPlatform[platform] {
@@ -688,9 +682,9 @@ fileprivate extension TargetDependencyResolver {
         // Track that we have visited this target.
         let visited = !visitedDiscoveredTargets.insert(configuredTarget).inserted
 
-        if visited && configuredTarget.target.type == .aggregate && resolver.makeAggregateTargetsTransparentForSpecialization {
-            let settings = buildRequestContext.getCachedSettings(configuredTarget.parameters, target: configuredTarget.target)
-            if let imposedParameters = imposedParameters, !imposedParameters.isCompatible(with: configuredTarget, settings: settings, buildRequestContext: buildRequestContext) {
+        if visited && configuredTarget.target.type == .aggregate && resolver.makeAggregateTargetsTransparentForSpecialization, let imposedParameters {
+            let settings = buildRequestContext.getCachedSettingsBoundProperties(configuredTarget.parameters, target: configuredTarget.target)
+            if !imposedParameters.isCompatible(with: configuredTarget, settings: settings, buildRequestContext: buildRequestContext) {
                 resolver.emitUnsupportedAggregateTargetDiagnostic(for: configuredTarget)
             }
         }
@@ -754,7 +748,7 @@ fileprivate extension TargetDependencyResolver {
 
         // Get the discovered target info, or create it if necessary (for targets not visited in the initial discovery, or when specialization has become active).
         let discoveredInfo: DiscoveredTargetInfo
-        if let info = discoveredTargets[configuredTarget], imposedParameters == nil || imposedParameters?.isCompatible(with: configuredTarget, settings: buildRequestContext.getCachedSettings(configuredTarget.parameters, target: configuredTarget.target), buildRequestContext: buildRequestContext) == true {
+        if let info = discoveredTargets[configuredTarget], imposedParameters == nil || imposedParameters?.isCompatible(with: configuredTarget, settings: buildRequestContext.getCachedSettingsBoundProperties(configuredTarget.parameters, target: configuredTarget.target), buildRequestContext: buildRequestContext) == true {
             discoveredInfo = info
         } else {
             if resolver.makeAggregateTargetsTransparentForSpecialization {

@@ -43,6 +43,10 @@ public final class BuildRequestContext: Sendable {
         settingsCache.getCachedSettingsBoundProperties(parameters, settingsContext: settingsContext, buildRequestContext: self, filesSignature: filesSignature(for:))
     }
 
+    func getCachedSettingsBoundProperties(_ parameters: BuildParameters, target: Target) -> SettingsBoundPropertiesResult {
+        getCachedSettingsBoundProperties(parameters, settingsContext: SettingsContext(.build, project: workspaceContext.workspace.project(for: target), target: target))
+    }
+
     /// Gets the file signature for the specified set of paths. This is cached for the lifetime of the build request.
     private func filesSignature(for paths: [Path]) -> FilesSignature {
         filesSignatureCache.getOrInsert(paths) { workspaceContext.fs.filesSignature(paths) }

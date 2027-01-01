@@ -256,7 +256,7 @@ struct SpecializationParameters: Hashable, CustomStringConvertible {
     }
 
     /// Check if a configured target can be used when this specialization is required.
-    func isCompatible(with configuredTarget: ConfiguredTarget, settings: Settings, buildRequestContext: BuildRequestContext) -> Bool {
+    func isCompatible(with configuredTarget: ConfiguredTarget, settings: SettingsBoundPropertiesResult, buildRequestContext: BuildRequestContext) -> Bool {
         let toolchain = effectiveToolchainOverride(originalParameters: configuredTarget.parameters, buildRequestContext: buildRequestContext)
         return (platform == nil || platform === settings.platform) &&
         (sdkVariant == nil || sdkVariant?.name == settings.sdkVariant?.name) &&
@@ -644,11 +644,11 @@ extension SpecializationParameters {
 
     /// Add the superimposed overrides in `specialization` to be imposed on the target in `configuredTarget` and other instances of that target which match this `configuredTarget`.
     func addSuperimposedProperties(for configuredTarget: ConfiguredTarget, superimposedProperties: SuperimposedProperties?) {
-        guard let superimposedProperties else {
+        guard let superimposedProperties, superimposedProperties.mergeableLibrary else {
             return
         }
         // Create SpecializationParameters for the purpose of matching targets to which these properties should be applied when postprocessing the dependency graph
-        let settings = buildRequestContext.getCachedSettings(configuredTarget.parameters, target: configuredTarget.target)
+        let settings = buildRequestContext.getCachedSettingsBoundProperties(configuredTarget.parameters, target: configuredTarget.target)
         let superimposedSpecialization = SpecializationParameters(source: .synthesized, platform: settings.platform, sdkVariant: settings.sdkVariant, supportedPlatforms: nil, toolchain: nil, canonicalNameSuffix: nil, superimposedProperties: superimposedProperties)
         superimposedSpecializations[configuredTarget.target, default: Set<SpecializationParameters>()].insert(superimposedSpecialization)
     }
@@ -755,7 +755,7 @@ extension SpecializationParameters {
         }
 
         // Check compatibility with the `baseTarget`, so get the settings for it.
-        let settings = buildRequestContext.getCachedSettings(parameters, target: baseTarget)
+        let settings = buildRequestContext.getCachedSettingsBoundProperties(parameters, target: baseTarget)
         let platform = Ref(settings.platform)
         let sdkVariant = settings.sdkVariant?.name
         let sdk = settings.sdk
@@ -766,7 +766,7 @@ extension SpecializationParameters {
             if ct.specializeGuidForActiveRunDestination && parameters.activeRunDestination != ct.parameters.activeRunDestination {
                 return false
             }
-            let dependencySettings = buildRequestContext.getCachedSettings(ct.parameters, target: ct.target)
+            let dependencySettings = buildRequestContext.getCachedSettingsBoundProperties(ct.parameters, target: ct.target)
             let dependencyPlatform = dependencySettings.platform
             let dependencySdkVariant = dependencySettings.sdkVariant?.name
             let dependencyToolchains = dependencySettings.toolchains
@@ -801,11 +801,11 @@ extension SpecializationParameters {
 
             // Check whether the new configured target uses the same platform as a previous one, because that's a bug.
             if let previousConfiguredTargets = configuredTargetsByTarget[target] {
-                let currentSettings = buildRequestContext.getCachedSettings(parameters, target: target)
+                let currentSettings = buildRequestContext.getCachedSettingsBoundProperties(parameters, target: target)
 
                 var hasMultipleTargets = false
                 for previousConfiguredTarget in previousConfiguredTargets {
-                    let previousSettings = buildRequestContext.getCachedSettings(previousConfiguredTarget.parameters, target: previousConfiguredTarget.target)
+                    let previousSettings = buildRequestContext.getCachedSettingsBoundProperties(previousConfiguredTarget.parameters, target: previousConfiguredTarget.target)
                     if currentSettings.platform?.displayName == previousSettings.platform?.displayName && currentSettings.sdkVariant?.name == previousSettings.sdkVariant?.name {
                         // Allow multiple configured targets with separate run destinations (this is only the case for
                         // the workspace build description today).
@@ -871,7 +871,7 @@ extension SpecializationParameters {
             for ct in configuredTargets {
                 if ct.specializeGuidForActiveRunDestination && parameters.activeRunDestination != ct.parameters.activeRunDestination { continue }
                 let parametersWithoutRunDestination = ct.parameters.replacing(activeRunDestination: nil, activeArchitecture: nil)
-                let settings = buildRequestContext.getCachedSettings(parametersWithoutRunDestination, target: ct.target)
+                let settings = buildRequestContext.getCachedSettingsBoundProperties(parametersWithoutRunDestination, target: ct.target)
                 if specialization.isCompatible(with: ct, settings: settings, buildRequestContext: buildRequestContext) {
                     if imposedParameters?.superimposedProperties != nil {
                         addSuperimposedProperties(for: ct, superimposedProperties: imposedParameters?.superimposedProperties)
@@ -1019,15 +1019,10 @@ extension SpecializationParameters {
 
         // If we are imposing a platform, we also need to impose the toolchain, but skip it if the explicit setting already matches what we would impose.
         let imposedToolchain: [String]?
-        if shouldImposePlatform && specializationIsSupported {
+        if shouldImposePlatform && specializationIsSupported, let specializedToolchains = specialization.toolchain {
             let specializationWithoutToolchainImposition = SpecializationParameters(source: .synthesized, platform: imposedPlatform, sdkVariant: imposedSdkVariant, supportedPlatforms: imposedSupportedPlatforms, toolchain: nil, canonicalNameSuffix: imposedCanonicalNameSuffix)
-            let settingsWithToolchainImposition = buildRequestContext.getCachedSettings(specializationWithoutToolchainImposition.imposed(on: parameters, buildRequestContext: buildRequestContext), target: forTarget)
-            let configuredToolchains = settingsWithToolchainImposition.toolchains.map({ $0.identifier })
-            if let specializedToolchains = specialization.toolchain, configuredToolchains == specializedToolchains {
-                imposedToolchain = nil
-            } else {
-                imposedToolchain = specialization.toolchain
-            }
+            let settings = buildRequestContext.getCachedSettingsBoundProperties(specializationWithoutToolchainImposition.imposed(on: parameters, buildRequestContext: buildRequestContext), target: forTarget)
+            imposedToolchain = settings.toolchains.map(\.identifier) == specializedToolchains ? nil : specializedToolchains
         } else {
             imposedToolchain = nil
         }
