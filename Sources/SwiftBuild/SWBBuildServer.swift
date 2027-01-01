@@ -100,6 +100,15 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
         self.exitHandler = exitHandler
     }
 
+    deinit {
+        // A disconnected client may not send shutdown or exit.
+        if let buildDescriptionID {
+            Task { [session] in
+                await session.releaseBuildDescription(id: buildDescriptionID)
+            }
+        }
+    }
+
     /// Derive a request suitable from preparation from one suitable for a normal build.
     private static func preparationRequest(for buildRequest: SWBBuildRequest) -> SWBBuildRequest {
         var updatedBuildRequest = buildRequest
@@ -132,6 +141,7 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
             if state == .shutdown {
                 await exitHandler(0)
             } else {
+                _ = await shutdown()
                 await exitHandler(1)
             }
         case is OnBuildInitializedNotification:
@@ -179,7 +189,7 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
         }
         switch request {
         case let request as RequestAndReply<BuildShutdownRequest>:
-            await request.reply { shutdown() }
+            await request.reply { await shutdown() }
         case let request as RequestAndReply<BuildTargetPrepareRequest>:
             await request.reply { try await prepare(request: request.params) }
         case let request as RequestAndReply<BuildTargetSourcesRequest>:
@@ -220,8 +230,14 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
         )
     }
 
-    private func shutdown() -> LanguageServerProtocol.VoidResponse {
+    private func shutdown() async -> LanguageServerProtocol.VoidResponse {
         state = .shutdown
+        // A queued regeneration can replace the retained description before it finishes.
+        await workspaceLoadingQueue.async {}.value
+        if let buildDescriptionID {
+            self.buildDescriptionID = nil
+            await session.releaseBuildDescription(id: buildDescriptionID)
+        }
         return VoidResponse()
     }
 
@@ -231,6 +247,7 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
     }
 
     private func scheduleRegeneratingBuildDescription() {
+        guard state != .shutdown else { return }
         workspaceLoadingQueue.async {
             do {
                 try await self.logTaskToClient(name: "Generating build description") { log in
@@ -243,22 +260,34 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
                     try await self.session.setSystemInfo(.default())
                     let buildDescriptionOperation = try await self.session.createBuildOperationForBuildDescriptionOnly(
                         request: self.buildRequest,
-                        delegate: PlanningOperationDelegate()
+                        delegate: PlanningOperationDelegate(),
+                        retainBuildDescription: true
                     )
                     var buildDescriptionID: BuildDescriptionID?
-                    for try await event in try await buildDescriptionOperation.start() {
-                        guard case .reportBuildDescription(let info) = event else {
-                            continue
+                    do {
+                        for try await event in try await buildDescriptionOperation.start() {
+                            guard case .reportBuildDescription(let info) = event else {
+                                continue
+                            }
+                            guard buildDescriptionID == nil else {
+                                throw ResponseError.unknown("Unexpectedly reported multiple build descriptions")
+                            }
+                            buildDescriptionID = BuildDescriptionID(info.buildDescriptionID)
                         }
-                        guard buildDescriptionID == nil else {
-                            throw ResponseError.unknown("Unexpectedly reported multiple build descriptions")
+                    } catch {
+                        if let buildDescriptionID {
+                            await self.session.releaseBuildDescription(id: SWBBuildDescriptionID(buildDescriptionID))
                         }
-                        buildDescriptionID = BuildDescriptionID(info.buildDescriptionID)
+                        throw error
                     }
                     guard let buildDescriptionID else {
                         throw ResponseError.unknown("Failed to get build description ID")
                     }
+                    let previousBuildDescriptionID = self.buildDescriptionID
                     self.buildDescriptionID = SWBBuildDescriptionID(buildDescriptionID)
+                    if let previousBuildDescriptionID {
+                        await self.session.releaseBuildDescription(id: previousBuildDescriptionID)
+                    }
                     self.connectionToClient.send(OnBuildTargetDidChangeNotification(changes: nil))
                 }
             } catch {
@@ -394,15 +423,21 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
                 buildOnlyTheseTargets: targetGUIDs,
                 enableIndexBuildArena: true
             )
+            // Retain the build description until we've queried it below.
             let buildOperation = try await self.session.createBuildOperation(
                 request: updatedBuildRequest,
-                delegate: PlanningOperationDelegate()
+                delegate: PlanningOperationDelegate(),
+                retainBuildDescription: true
             )
             var buildDescriptionID: BuildDescriptionID? = nil
             var targetsWithChangedOptions: [BuildTargetIdentifier] = []
             try await self.logTaskToClient(name: "Build preparation") { taskID in
                 let events = try await buildOperation.start()
-                (buildDescriptionID, targetsWithChangedOptions) = await self.reportEventStream(events)
+                // Cancelling the request ends AsyncStream iteration but the service can still retain a description.
+                // Drain the events independently to receive the ID needed for release.
+                (buildDescriptionID, targetsWithChangedOptions) = await Task {
+                    await self.reportEventStream(events)
+                }.value
                 await buildOperation.waitForCompletion()
             }
 
@@ -422,6 +457,7 @@ public actor SWBBuildServer: QueueBasedMessageHandler {
                     self.logToClient(.error, "failed to determine list of implicitly prepared targets: \(error)")
                     implicitlyPreparedTargets = []
                 }
+                await self.session.releaseBuildDescription(id: SWBBuildDescriptionID(buildDescriptionID))
             } else {
                 implicitlyPreparedTargets = []
             }
