@@ -752,12 +752,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             } else if fileType.conformsTo(context.lookupFileType(identifier: "wrapper.xcframework")!) {
                 // The XCFramework needs to be inspected here to determine what type of linkage is actually going to be done. This is more work than I'd like to do here, but there isn't really an alternative.
 
-                guard let xcframeworkPath = (try? context.resolveBuildFileReference(buildFile))?.absolutePath else {
-                    // Even if a suitable library cannot be found for the build flavor being asked for, the actual reference to the xcframework should always be found. This is an internal model error if this occurs.
-                    assertionFailure("unable to get the xcframeworkPath")
-                    continue
-                }
-
+                let xcframeworkPath = absolutePath
                 guard let xcframework = try? context.globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: xcframeworkPath) else {
                     // Let the XCFrameworkTaskProducer log an errors here as this should only occur when an XCFramework is referenced on disk but is not actually present.
                     continue
@@ -2550,9 +2545,12 @@ private extension Target {
         guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
         if let objectLibrary {
             let scope = objectLibrary.scope
+            let module = scope.evaluate(BuiltinMacros.PER_SLICE_MODULE_FILE_DIR).join(scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME) + ".swiftmodule")
             if let outputs = context.globalProductPlan.plannedProductOutputs[objectLibrary.resolver.producer] {
-                let module = scope.evaluate(BuiltinMacros.PER_SLICE_MODULE_FILE_DIR).join(scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME) + ".swiftmodule")
                 if outputs.contains(module) { return true }
+            } else if objectLibrary.resolver.configuredTarget == nil && objectLibrary.supplied {
+                context.access(path: module)
+                if context.fs.exists(module) { return true }
             }
             guard let swift = context.lookupFileType(identifier: "sourcecode.swift") else { return false }
             return scope.generatesTestSources(BuildFilesProcessingContext(scope), globalScope: objectLibrary.resolver.settings.globalScope) || phase.containsFiles(ofType: swift, context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))

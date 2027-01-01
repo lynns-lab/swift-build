@@ -22,7 +22,7 @@ import Foundation
 fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
     @Test(.requireSDKs(.macOS))
     func packageToolWithStaticXCFramework() async throws {
-        let project = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("Support.xcframework")]), buildConfigurations: [
+        let project = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("Support.xcframework"), TestFile("source.c")]), buildConfigurations: [
             TestBuildConfiguration("Debug", buildSettings: [
                 "PRODUCT_NAME": "$(TARGET_NAME)",
                 "CODE_SIGN_IDENTITY": "-",
@@ -35,8 +35,10 @@ fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
                 TestFrameworksBuildPhase([TestBuildFile(.target("Support"))]),
             ], dependencies: ["Support"]),
             TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase(["Support.xcframework"])),
-            TestStandardTarget("StaticTool", type: .commandLineTool, buildPhases: [
-                TestSourcesBuildPhase([]),
+            TestStandardTarget("StaticTool", type: .commandLineTool, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES": "source.c"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase(["source.c"]),
                 TestFrameworksBuildPhase([TestBuildFile(.target("StaticProduct"))]),
             ], dependencies: ["StaticProduct"]),
             TestPackageProductTarget("StaticProduct", frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("Static"))]), dependencies: ["Static"]),

@@ -39,55 +39,23 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
         }
 
         func recursiveBuildFilesForPackageProducts(phase: BuildPhaseWithBuildFiles) -> [BuildFile] {
-            var phases: [(BuildPhaseWithBuildFiles, Target?, FrameworksPhaseResolver?)] = [(phase, nil, nil)]
-            var enqueuedPhaseGUIDs: Set<String> = []
             var buildFiles: [BuildFile] = []
-            while let (phase, owner, parent) = phases.first {
-                phases.removeFirst()
-                lazy var resolver = owner.map { context.packageResolver(for: $0, from: parent, scope: scope) }
-                lazy var phaseScope = resolver?.scope ?? scope
-                for file in phase.buildFiles {
-                    let conditional = !file.platformFilters.isEmpty || !file.buildConfigurationFilters.isEmpty
-                    if conditional {
-                        guard PlatformFilter(phaseScope).matches(file.platformFilters), BuildConfigurationFilter(phaseScope).matches(file.buildConfigurationFilters) else { continue }
-                    }
-
-                    // Outside a package product, direct framework references
-                    // use the explicit copy phase.
-                    if owner != nil || context.configuredTarget?.target.type == .packageProduct {
-                        if case .reference = file.buildableItem {
-                            buildFiles.append(BuildFile(copying: file, filePathResolver: resolver?.filePathResolver ?? context.filePathResolver))
-                        } else {
-                            buildFiles.append(file)
-                        }
-                    }
-                    if case .targetProduct(let guid) = file.buildableItem, let target = context.workspaceContext.workspace.target(for: guid) {
-                        // If this is a package producer reference, visit it recursively.
-                        if let target = target as? PackageProductTarget, let frameworksBuildPhase = target.frameworksBuildPhase {
-                            // If this target builds dynamically, make sure it gets copied.
-                            if context.globalProductPlan.dynamicallyBuildingTargets.contains(target) && !processedBuildFileGUIDs.contains(file.guid) {
-                                // We should only synthesize one build file per source build file here.
-                                processedBuildFileGUIDs.append(file.guid)
-                                let generatedBuildFileGuid = "\(target.guid)-\(file.guid)"
-                                // Use empty platform and build configuration filters because package product dependencies cannot be conditionalized.
-                                buildFiles.append(BuildFile(guid: generatedBuildFileGuid, targetProductGuid: target.guid, platformFilters: Set(), buildConfigurationFilters: Set()))
-                            }
-
-                            if !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                                phases.append((frameworksBuildPhase, target, resolver))
-                                enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
-                            }
-                            continue
-                        }
-                        // If this references a standard target from a package, it could also reference additional frameworks.
-                        if context.workspaceContext.workspace.project(for: target).isPackage, let target = target as? StandardTarget, let frameworksBuildPhase = target.frameworksBuildPhase, !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                            phases.append((frameworksBuildPhase, target, resolver))
-                            enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
-                        }
+            context.forEachBuildFileIncludingPackages(in: phase) { file, inPackage, resolver in
+                // Direct framework references use the explicit copy phase.
+                if inPackage {
+                    if case .reference = file.buildableItem {
+                        buildFiles.append(BuildFile(copying: file, filePathResolver: resolver()))
+                    } else {
+                        buildFiles.append(file)
                     }
                 }
+                if case .targetProduct(let guid) = file.buildableItem,
+                   let target = context.workspaceContext.workspace.target(for: guid) as? PackageProductTarget,
+                   context.globalProductPlan.dynamicallyBuildingTargets.contains(target), !processedBuildFileGUIDs.contains(file.guid) {
+                    processedBuildFileGUIDs.append(file.guid)
+                    buildFiles.append(BuildFile(guid: "\(target.guid)-\(file.guid)", targetProductGuid: target.guid))
+                }
             }
-
             return buildFiles
         }
 

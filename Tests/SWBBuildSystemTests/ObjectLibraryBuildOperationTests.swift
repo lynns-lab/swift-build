@@ -273,6 +273,15 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                 results.checkTaskExists(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
                 results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal"))
             }
+            let parameters = BuildParameters(configuration: "Debug")
+            let tool = try #require(tester.workspace.allTargets.first { $0.name == "Tool" })
+            let request = BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: tool)], dependencyScope: .buildRequest, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS, buildRequest: request, signableTargets: ["Tool"]) { results in
+                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
+                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence])
+                }
+                results.checkNoDiagnostics()
+            }
         }
     }
 

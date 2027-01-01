@@ -896,6 +896,11 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
             if type.conformsTo(identifier: "compiled.object-library") { return true }
             guard settings.project?.isPackage == true else { return false }
             if type.conformsTo(identifier: "archive.ar") { return true }
+            if type.conformsTo(identifier: "wrapper.framework"), case .targetProduct = item.file.buildableItem,
+               let resolved: (reference: Reference, settings: Settings, absolutePath: Path, fileType: FileTypeSpec) = try? resolver.resolveBuildFileReference(item.file),
+               resolved.settings.project !== settings.project {
+                return resolved.settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "staticlib"
+            }
             if type.conformsTo(identifier: "wrapper.xcframework"),
                let path = try? resolver.resolveBuildFileReference(item.file).absolutePath,
                let framework = try? globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: path) {
@@ -1640,7 +1645,7 @@ extension TaskProducerContext {
         var result: [(BuildFile, FrameworksPhaseResolver?, ObjectLibraryProduct?)] = []
         while let (file, owner, objectPath) = pending.popLast() {
             guard let path = objectPath else {
-                if owner == nil { result.append((file, nil, nil)) }
+                result.append((file, owner, nil))
                 continue
             }
             let resolver: any BuildFileResolution = owner ?? self
@@ -1654,7 +1659,7 @@ extension TaskProducerContext {
                 let libraryFilters = BuildFilesProcessingContext(library.scope)
                 let dependencies = computeFlattenedFrameworksPhaseBuildFiles(libraryFilters, scope: library.scope, in: library.resolver)
                 if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib" {
-                    pending.append(contentsOf: dependencies.reversed())
+                    pending.append(contentsOf: dependencies.reversed().filter { $0.objectPath != nil })
                 }
                 if library.hasObjectInputs(libraryFilters, dependencies: dependencies) {
                     result.append((file, owner, library))
@@ -1780,6 +1785,36 @@ extension TaskProducerContext {
         return FrameworksPhaseResolver(context: self, settings: settings, scope: packageScope, producer: producer)
     }
 
+    /// Visit package files in their declaring configuration for discovery and embedding.
+    func forEachBuildFileIncludingPackages(in phase: BuildPhaseWithBuildFiles, _ visit: (BuildFile, Bool, () -> FilePathResolver) -> Void) {
+        let scope = settings.globalScope
+        var phases: [(BuildPhaseWithBuildFiles, Target?, FrameworksPhaseResolver?)] = [(phase, nil, nil)]
+        var enqueuedPhaseGUIDs: Set<String> = [phase.guid]
+        while let (phase, owner, parent) = phases.first {
+            phases.removeFirst()
+            lazy var resolver = owner.map { packageResolver(for: $0, from: parent, scope: scope) }
+            lazy var phaseScope = resolver?.scope ?? scope
+            for file in phase.buildFiles {
+                if !file.platformFilters.isEmpty || !file.buildConfigurationFilters.isEmpty {
+                    guard PlatformFilter(phaseScope).matches(file.platformFilters), BuildConfigurationFilter(phaseScope).matches(file.buildConfigurationFilters) else { continue }
+                }
+                visit(file, owner != nil || configuredTarget?.target.type == .packageProduct, { resolver?.filePathResolver ?? self.filePathResolver })
+                guard case .targetProduct(let guid) = file.buildableItem, let target = workspaceContext.workspace.target(for: guid) else { continue }
+                let frameworksPhase: FrameworksBuildPhase?
+                if let product = target as? PackageProductTarget {
+                    frameworksPhase = product.frameworksBuildPhase
+                } else if let standard = target as? StandardTarget, workspaceContext.workspace.project(for: target).isPackage {
+                    frameworksPhase = standard.frameworksBuildPhase
+                } else {
+                    continue
+                }
+                if let frameworksPhase, enqueuedPhaseGUIDs.insert(frameworksPhase.guid).inserted {
+                    phases.append((frameworksPhase, target, resolver))
+                }
+            }
+        }
+    }
+
     /// Compute the flattened list of build files from the frameworks build phase after expanding package product targets.
     private func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, scope: MacroEvaluationScope, in owner: FrameworksPhaseResolver? = nil) -> [FrameworksPhaseInput] {
         let root: any BuildFileResolution = owner ?? self
@@ -1827,10 +1862,10 @@ extension TaskProducerContext {
                     // the same filename exclusions as other linked products.
                 }
 
-                // Keep the declaring project when flattening references to object libraries.
+                // File references from a package use its source root.
                 let resolved: (reference: Reference, settings: Settings, absolutePath: Path, fileType: FileTypeSpec)? = try? root.resolveBuildFileReference(buildFile)
                 let isObjectLibrary = resolved?.fileType.conformsTo(identifier: "compiled.object-library") == true || root.namedObjectLibraryPath(buildFile) != nil
-                let usesPackageSettings = !isTopLevel && isObjectLibrary
+                let usesPackageSettings = !isTopLevel && (isObjectLibrary || resolved?.fileType.identifier == "wrapper.xcframework")
                 let fileOwner = usesPackageSettings ? packageOwner : owner
                 let resolver: any BuildFileResolution = fileOwner ?? self
                 let path = usesPackageSettings ? try? resolver.resolveBuildFileReference(buildFile).absolutePath : resolved?.absolutePath
