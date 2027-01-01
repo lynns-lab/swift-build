@@ -20,7 +20,7 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
     }
 
     private struct Options: ParsableArguments {
-        @Argument var inputs: [Path] = []
+        @Argument var inputs: [Path]
         @Option var output: Path
         @Option var linkerResponseFileFormat: ResponseFileFormat
     }

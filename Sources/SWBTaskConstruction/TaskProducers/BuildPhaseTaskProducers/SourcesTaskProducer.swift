@@ -375,10 +375,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         guard let frameworksPhase = frameworksBuildPhase else { return ([], []) }
 
         // Compute the flattened list of build files after expanding package product targets.
-        var buildFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
-        // Expand dependencies in place so each object precedes the archives that resolve its symbols.
-        buildFiles.reverse()
-        var visitedObjectLibraries = Set<Path>()
+        let buildFiles = context.linkInputs(buildFilesContext, scope: scope)
         var objectLibraryIndices = [Path: Int]()
 
         // Add libraries specifiers for each item in the phase.
@@ -390,7 +387,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         // library dependencies that also have INVOKE_SSAF enabled (see ssafDependencySidecarPath below).
         var ssafDependencyInputs: [Path] = []
         let consumerInvokesSSAF = scope.evaluate(BuiltinMacros.INVOKE_SSAF)
-        while let (buildFile, owner) = buildFiles.popLast() {
+        for (buildFile, owner, library) in buildFiles {
             let resolver: any BuildFileResolution = owner ?? context
 
             // Package system libraries impart linker settings but have no binary to resolve.
@@ -425,23 +422,17 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
 
                 let isObjectLibrary = fileType.conformsTo(identifier: "compiled.object-library")
-                if owner != nil && !isObjectLibrary { continue }
 
                 let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
                 if isObjectLibrary {
-                    if let library = try context.objectLibrary(for: buildFile, reference: reference, path: absolutePath, owner: owner, scope: scope) {
+                    if let library {
                         absolutePath = library.path
-                        guard visitedObjectLibraries.insert(absolutePath).inserted, library.hasInputs else { continue }
                         libraryItem = .targetProduct(guid: library.resolver.producer.target.guid)
                         settingsForRef = library.resolver.settings
                         objectLibraryAliases = library.aliases
                         objectLibraryScope = library.scope
                         if library.usesFallback {
                             warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
-                        }
-                        if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib" {
-                            let dependencies = context.computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(library.scope), in: library.resolver)
-                            buildFiles.append(contentsOf: dependencies.reversed())
                         }
                     } else if objectLibraryIndices[absolutePath] != nil {
                         continue
@@ -1279,6 +1270,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 } else if isForAPI {
                     createLinkerTask = false
                 // If we're not merging libraries and this isn't installAPI, link if we have inputs.
+                } else if linkerSpec is ObjectLibraryAssemblerSpec {
+                    createLinkerTask = !linkerInputNodes.isEmpty
                 } else if hasObjectInputs || librariesToLink.contains(where: { $0.kind == .static }) {
                     if !hasObjectInputs && context.project?.isPackage != true {
                         // Compatibility hack for existing Xcode projects
@@ -2557,7 +2550,7 @@ private extension Target {
     func usesSwift(context: TaskProducerContext, objectLibraryScope: MacroEvaluationScope?) -> Bool {
         guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
         if let scope = objectLibraryScope {
-            return phase.containsSwiftSources(context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
+            return scope.generatesTestSources || phase.containsSwiftSources(context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
         }
         return phase.buildFiles.compactMap { try? context.resolveBuildFileReference($0).fileType }.filter { $0.conformsTo(context.getSpec("sourcecode.swift") as! FileTypeSpec) }.count > 0
     }
