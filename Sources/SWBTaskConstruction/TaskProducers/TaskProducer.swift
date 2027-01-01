@@ -868,7 +868,7 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
         }
 
         // Otherwise, we are producing a binary if we have a Sources build phase and either that phase is not empty or we're generating a versioning stub file.
-        guard let target = configuredTarget?.target as? SWBCore.BuildPhaseTarget,
+        guard let configuredTarget, let target = configuredTarget.target as? SWBCore.BuildPhaseTarget,
             let sourcesBuildPhase = target.sourcesBuildPhase else {
             return false
         }
@@ -907,8 +907,8 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
             }
             if type.conformsTo(identifier: "wrapper.xcframework"),
                let path = try? resolver.resolveBuildFileReference(item.file).absolutePath,
-               let framework = try? globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: path) {
-                return framework.findLibrary(sdk: sdk, sdkVariant: sdkVariant, architectures: scope.evaluate(BuiltinMacros.ARCHS))?.libraryType == .staticLibrary
+               let configuration = globalProductPlan.xcframeworkContext.copyConfiguration(xcframeworkPath: path, target: configuredTarget) {
+                return XCFramework.LibraryType(fileExtension: configuration.libraryPath.fileExtension) == .staticLibrary
             }
             guard type.conformsTo(identifier: "wrapper.artifactbundle"),
                   let path = try? resolver.resolveBuildFileReference(item.file).absolutePath,

@@ -26,8 +26,11 @@ public final class BuildRequestContext: Sendable {
     var settingsCache: WorkspaceSettingsCache { cachedSettings.getValue(self) }
     var sdkRegistry: WorkspaceContextSDKRegistry { settingsCache.sdkRegistry }
 
+    private let requestEvaluationScope: RequestEvaluationScope
+
     public init(workspaceContext: WorkspaceContext) {
         self.workspaceContext = workspaceContext
+        self.requestEvaluationScope = workspaceContext.requestEvaluator.makeScope()
     }
 
     package var overridingSDKInputs: [String]? { sdkRegistry.overridingSDKInputs }
@@ -158,10 +161,10 @@ public final class BuildRequestContext: Sendable {
         try workspaceContext.machOInfoCache.get(at: path, filesSignature: filesSignature(for: [path]))
     }
 
-    public func getCachedXCFramework(at path: Path) throws -> XCFramework {
-        // XCFramework parsing only reads Info.plist; task construction separately tracks
-        // the root for build-description invalidation.
-        try workspaceContext.xcframeworkCache.get(at: path, filesSignature: filesSignature(for: [path.join("Info.plist")]))
+    /// Returns the XCFramework metadata for this request. Task construction separately tracks
+    /// the property list and the selected library directory for build description invalidation.
+    public func getCachedXCFramework(at path: Path) async throws -> XCFramework {
+        try await requestEvaluationScope.evaluate(XCFrameworkRequest(path: path))
     }
 
     public func getKnownTestingLibraryPathSuffixes() async -> [Path] {
