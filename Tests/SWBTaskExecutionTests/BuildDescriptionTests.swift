@@ -1020,6 +1020,26 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         }
     }
 
+    @Test
+    func configuredTargetIdentityAfterDeserialization() async throws {
+        let core = try await getCore()
+        let workspace = try TestWorkspace("Workspace", projects: [
+            TestProject("Project", groupTree: TestGroup("Sources"), targets: [TestStandardTarget("Library", type: .staticLibrary)])
+        ]).load(core)
+        let target = try #require(workspace.targets(named: "Library").first)
+        let parameters = BuildParameters(configuration: "Debug", activeRunDestination: .macCatalyst, overrides: ["SDK_VARIANT": "iosmac", "OTHER_LDFLAGS": "-ObjC", "SDKROOT": "macosx"])
+        let configured = ConfiguredTarget(parameters: parameters, target: target, specializeGuidForActiveRunDestination: true)
+        let registry = try await TaskActionRegistry(pluginManager: core.pluginManager)
+        let serializer = MsgPackSerializer(delegate: BuildDescriptionSerializerDelegate(taskActionRegistry: registry))
+        serializer.serialize(configured)
+        let delegate = BuildDescriptionDeserializerDelegate(workspace: workspace, platformRegistry: core.platformRegistry, sdkRegistry: core.sdkRegistry, specRegistry: core.specRegistry, taskActionRegistry: registry)
+        let restored: ConfiguredTarget = try MsgPackDeserializer(serializer.byteString, delegate: delegate).deserialize()
+        for value in [configured, restored] {
+            #expect(value.guid.stringValue == "target-Library-\(target.guid)-SDKROOT:macosx:SDK_VARIANT:iosmac:macosx-iosmac")
+            #expect(value.description == "<ConfiguredTarget target: Library:\(target.guid) parameters: SDKROOT:macosx-SDK_VARIANT:iosmac runDestination: macosx+iosmac>")
+        }
+    }
+
     @Test(.requireHostOS(.macOS))
     func serializable() async throws {
         try await withTemporaryDirectory { tmpDirPath -> Void in

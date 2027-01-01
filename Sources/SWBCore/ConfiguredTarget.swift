@@ -83,13 +83,7 @@ public final class ConfiguredTarget: Hashable, CustomStringConvertible, Serializ
         var components: [(key: String, value: String)] = [
             ("target", "\(target.name):\(target.guid)")
         ]
-        let parameters: [String] = self.parameters.overrides.sorted(byKey: <).compactMap {
-            if ["SDKROOT", "SDK_VARIANT"].contains($0.key) {
-                return "\($0.key):\($0.value)"
-            } else {
-                return nil
-            }
-        }
+        let parameters = Self.sdkComponents(self.parameters)
         if !parameters.isEmpty {
             components.append(("parameters", parameters.joined(separator: "-")))
         }
@@ -108,14 +102,17 @@ public final class ConfiguredTarget: Hashable, CustomStringConvertible, Serializ
         return "<\(type(of: self)) \(string)>"
     }
 
-    private static func computeGUID(parameters: BuildParameters, target: Target, specializeGuidForActiveRunDestination: Bool) -> GUID {
-        var components: [String] = parameters.overrides.sorted(byKey: <).compactMap {
-            if ["SDKROOT", "SDK_VARIANT"].contains($0.key) {
-                return "\($0.key):\($0.value)"
-            } else {
-                return nil
-            }
+    private static func sdkComponents(_ parameters: BuildParameters) -> [String] {
+        // This order is part of the task identifier. Preserve the spelling of the stored key.
+        ["SDKROOT", "SDK_VARIANT"].compactMap { key in
+            guard let index = parameters.overrides.index(forKey: key) else { return nil }
+            let (name, value) = parameters.overrides[index]
+            return "\(name):\(value)"
         }
+    }
+
+    private static func computeGUID(parameters: BuildParameters, target: Target, specializeGuidForActiveRunDestination: Bool) -> GUID {
+        var components = sdkComponents(parameters)
 
         if specializeGuidForActiveRunDestination {
             let discriminator: String
