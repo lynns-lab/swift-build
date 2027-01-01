@@ -149,9 +149,9 @@ actor LinkageDependencyResolver {
         // Track that we have visited this target.
         let visited = !visitedDiscoveredTargets.insert(configuredTarget).inserted
 
-        if visited && configuredTarget.target.type == .aggregate && resolver.makeAggregateTargetsTransparentForSpecialization {
-            let settings = buildRequestContext.getCachedSettings(configuredTarget.parameters, target: configuredTarget.target)
-            if let imposedParameters = imposedParameters, !imposedParameters.isCompatible(with: configuredTarget, settings: settings, buildRequestContext: buildRequestContext) {
+        if visited && configuredTarget.target.type == .aggregate && resolver.makeAggregateTargetsTransparentForSpecialization, let imposedParameters {
+            let settings = buildRequestContext.getCachedSettingsBoundProperties(configuredTarget.parameters, target: configuredTarget.target)
+            if !imposedParameters.isCompatible(with: configuredTarget, settings: settings, buildRequestContext: buildRequestContext) {
                 resolver.emitUnsupportedAggregateTargetDiagnostic(for: configuredTarget)
             }
         }
