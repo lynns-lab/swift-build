@@ -118,31 +118,27 @@ public class IbtoolCompilerSpec : GenericCompilerSpec, IbtoolCompilerSupport, @u
             }
         }
 
-        var commandLine = await commandLineFromTemplate(cbc, delegate, optionContext: discoveredCommandLineToolSpecInfo(cbc.producer, cbc.scope, delegate), specialArgs: specialArgs, lookup: lookup)
+        let commandLine = await commandLineFromTemplate(cbc, delegate, optionContext: discoveredCommandLineToolSpecInfo(cbc.producer, cbc.scope, delegate), specialArgs: specialArgs, lookup: lookup)
 
-        var inputNodes: [any PlannedNode] = inputs.map(delegate.createNode)
-        declareFileArguments(&commandLine, inputs: &inputNodes, cbc, delegate)
-
-        delegate.createTask(
+        var task = PlannedTaskBuilder(
             type: self,
-            dependencyData: nil,
-            payload: nil,
             ruleInfo: defaultRuleInfo(cbc, delegate),
             additionalSignatureData: self is IbtoolCompilerSpecStoryboard ? workingDirectorySignature(cbc, otherFlags: BuiltinMacros.IBSC_OTHER_FLAGS) : "",
             commandLine: commandLine,
-            additionalOutput: [],
             environment: environmentFromSpec(cbc, delegate),
-            workingDirectory: cbc.producer.defaultWorkingDirectory,
-            inputs: inputNodes,
+            inputs: inputs.map(delegate.createNode),
             outputs: outputs,
-            mustPrecede: [],
-            action: createTaskAction(cbc, delegate),
-            execDescription: resolveExecutionDescription(cbc, delegate),
-            preparesForIndexing: false,
-            enableSandboxing: enableSandboxing,
-            llbuildControlDisabled: true,
-            additionalTaskOrderingOptions: []
+            enableSandboxing: enableSandboxing
         )
+        task.workingDirectory = cbc.producer.defaultWorkingDirectory
+        task.execDescription = resolveExecutionDescription(cbc, delegate)
+        task.showEnvironment = false
+        task.llbuildControlDisabled = true
+        declareFileArguments(&task, delegate)
+        if !task.alwaysExecuteTask {
+            task.action = createTaskAction(cbc, delegate)
+        }
+        delegate.createTask(&task)
     }
 
     override public func customOutputParserType(for task: any ExecutableTask) -> (any TaskOutputParser.Type)? {

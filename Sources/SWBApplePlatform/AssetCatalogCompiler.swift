@@ -325,38 +325,29 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
                     (macro == BuiltinMacros.ASSETCATALOG_COMPILER_INPUTS) ? cbc.scope.table.namespace.parseLiteralStringList(assetSymbolInputs.map { $0.path.str }) : lookup(macro)
                 }
 
-                let action: (any PlannedTaskAction)?
-                if let deferredAction = delegate.taskActionCreationDelegate.createDeferredExecutionTaskActionIfRequested(userPreferences: cbc.producer.userPreferences) {
-                    action = deferredAction
-                } else {
-                    action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING)
-                }
-
-                var commandLine = await effectiveCommandLine(unthinned: true, lookup: assetSymbolLookup) + symbolsCommandLineArgs
-                var symbolInputs = assetSymbolInputs
-                declareFileArguments(&commandLine, inputs: &symbolInputs, cbc, delegate)
-
-                // Note that if one invocation of actool spins up a shared instance of ibtoold, it may not have the required sandbox permissions to write to the required locations for another invocation of actool. rdar://105753069
-                delegate.createTask(
+                let commandLine = await effectiveCommandLine(unthinned: true, lookup: assetSymbolLookup) + symbolsCommandLineArgs
+                var task = PlannedTaskBuilder(
                     type: self,
-                    dependencyData: nil,
-                    payload: nil,
                     ruleInfo: ["GenerateAssetSymbols"] + assetSymbolInputs.map { $0.path.str },
                     additionalSignatureData: workingDirectorySignature(cbc, otherFlags: BuiltinMacros.ASSETCATALOG_OTHER_FLAGS),
                     commandLine: commandLine,
-                    additionalOutput: [],
                     environment: environmentFromSpec(cbc, delegate),
-                    workingDirectory: cbc.producer.defaultWorkingDirectory,
-                    inputs: symbolInputs,
+                    inputs: assetSymbolInputs,
                     outputs: generatedFiles.map(delegate.createNode),
-                    mustPrecede: [],
-                    action: action,
-                    execDescription: "Generate asset symbols",
-                    preparesForIndexing: true,
-                    enableSandboxing: enableSandboxing,
-                    llbuildControlDisabled: true,
-                    additionalTaskOrderingOptions: []
+                    enableSandboxing: enableSandboxing
                 )
+                task.workingDirectory = cbc.producer.defaultWorkingDirectory
+                task.execDescription = "Generate asset symbols"
+                task.showEnvironment = false
+                task.preparesForIndexing = true
+                task.llbuildControlDisabled = true
+                declareFileArguments(&task, delegate)
+                if let deferredAction = delegate.taskActionCreationDelegate.createDeferredExecutionTaskActionIfRequested(userPreferences: cbc.producer.userPreferences) {
+                    task.action = deferredAction
+                } else if !task.alwaysExecuteTask {
+                    task.action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING)
+                }
+                delegate.createTask(&task)
             }
         }
 
@@ -374,41 +365,36 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
 
         @discardableResult func createAssetCatalogTask(variant: AssetCatalogVariant) async -> (PlannedDirectoryTreeNode)? {
             let overrideDir = cbc.scope.evaluate(BuiltinMacros.TARGET_TEMP_DIR).join("assetcatalog_output").join(variant.rawValue)
-            var commandLine = await effectiveCommandLine(unthinned: variant == .unthinned, outputDirectoryOverride: overrideDir.str, dependencyFileOverride: dependencyInfoPath(variant: variant), infoPlistContentOverride: infoPlistContentPath(variant: variant))
-            var variantInputs = realInputs(outputDirectoryOverride: overrideDir.str)
-            declareFileArguments(&commandLine, inputs: &variantInputs, cbc, delegate)
+            let commandLine = await effectiveCommandLine(unthinned: variant == .unthinned, outputDirectoryOverride: overrideDir.str, dependencyFileOverride: dependencyInfoPath(variant: variant), infoPlistContentOverride: infoPlistContentPath(variant: variant))
             let outputNode = delegate.createDirectoryTreeNode(overrideDir)
             let outputNodes: [any PlannedNode] = [outputNode, delegate.createNode(Path(dependencyInfoPath(variant: variant))), delegate.createNode(Path(infoPlistContentPath(variant: variant)))]
             var ruleInfo = defaultRuleInfo(cbc, delegate, lookup: lookup)
             ruleInfo[0..<1] = ["CompileAssetCatalogVariant", variant.rawValue]
 
-            let action: (any PlannedTaskAction)?
-            if let deferredAction = delegate.taskActionCreationDelegate.createDeferredExecutionTaskActionIfRequested(userPreferences: cbc.producer.userPreferences) {
-                action = deferredAction
-            } else {
-                action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING, extraSandboxSubdirectories: [Path("outputs/0/\(overrideDir.basename)")])
-            }
-
-            delegate.createTask(
+            var task = PlannedTaskBuilder(
                 type: self,
-                dependencyData: .dependencyInfo(Path(dependencyInfoPath(variant: variant))),
-                payload: AssetCatalogPayload.init(assetCatalogVariant: variant),
                 ruleInfo: ruleInfo,
                 additionalSignatureData: workingDirectorySignature(cbc, otherFlags: BuiltinMacros.ASSETCATALOG_OTHER_FLAGS),
                 commandLine: commandLine,
-                additionalOutput: [],
                 environment: environmentFromSpec(cbc, delegate),
-                workingDirectory: cbc.producer.defaultWorkingDirectory,
-                inputs: variantInputs,
+                inputs: realInputs(outputDirectoryOverride: overrideDir.str),
                 outputs: outputNodes,
-                mustPrecede: [],
-                action: action,
-                execDescription: resolveExecutionDescription(cbc, delegate),
-                preparesForIndexing: false,
-                enableSandboxing: enableSandboxing,
-                llbuildControlDisabled: true,
-                additionalTaskOrderingOptions: []
+                deps: .dependencyInfo(Path(dependencyInfoPath(variant: variant))),
+                enableSandboxing: enableSandboxing
             )
+            task.payload = AssetCatalogPayload.init(assetCatalogVariant: variant)
+            task.workingDirectory = cbc.producer.defaultWorkingDirectory
+            task.execDescription = resolveExecutionDescription(cbc, delegate)
+            task.showEnvironment = false
+            task.llbuildControlDisabled = true
+            declareFileArguments(&task, delegate)
+            if let deferredAction = delegate.taskActionCreationDelegate.createDeferredExecutionTaskActionIfRequested(userPreferences: cbc.producer.userPreferences) {
+                task.action = deferredAction
+            } else if !task.alwaysExecuteTask && !task.commandLine.contains("--asset-pack-output-specifications") {
+                // Asset packs are shared outputs outside this task's sandbox.
+                task.action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING, extraSandboxSubdirectories: [Path("outputs/0/\(overrideDir.basename)")])
+            }
+            delegate.createTask(&task)
             await cbc.producer.mkdirSpec.constructTasks(CommandBuildContext(producer: cbc.producer, scope: cbc.scope, inputs: [], output: overrideDir), delegate)
             return outputNode
         }
@@ -472,6 +458,7 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
 
         var environment: [(String, String)] = super.environmentFromSpec(cbc, delegate)
         if cachingEnabled {
+            // A shared ibtoold may lack permission to write to a different invocation’s sandbox. rdar://105753069
             environment.append(("IBToolNeverDeque", "1"))
         }
         return environment

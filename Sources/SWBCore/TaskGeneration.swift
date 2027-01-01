@@ -655,6 +655,13 @@ public struct TaskOrderingOptions: OptionSet, CustomDebugStringConvertible, Send
     }
 }
 
+extension Path {
+    /// A parent reference after a named component may traverse a symlink created during the build.
+    package var hasEmbeddedParentReference: Bool {
+        str.contains("/..") && str.split(separator: "/").drop(while: { $0 == "." || $0 == ".." }).contains("..")
+    }
+}
+
 /// A utility for constructing generated tasks.
 public struct PlannedTaskBuilder {
     /// The target the task runs on behalf of, if known.
@@ -693,6 +700,9 @@ public struct PlannedTaskBuilder {
 
     /// The list of task inputs.
     public var inputs: [any PlannedNode]
+
+    /// Inputs whose paths can only be resolved after producers have run.
+    package var runtimeInputPaths: [Path] = []
 
     /// The list of task outputs.
     public var outputs: [any PlannedNode]

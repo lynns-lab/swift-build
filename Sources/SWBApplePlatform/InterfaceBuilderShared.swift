@@ -36,12 +36,11 @@ extension IbtoolCompilerSupport {
         return cbc.scope.evaluate(otherFlags).isEmpty ? "" : cbc.producer.defaultWorkingDirectory.str
     }
 
-    // Both build settings and per-file flags can supply inputs as literal arguments.
-    // Declare those inputs for incremental builds and make the paths visible to the task sandbox.
-    func declareFileArguments(_ commandLine: inout [CommandLineArgument], inputs: inout [any PlannedNode], _ cbc: CommandBuildContext, _ delegate: any TaskGenerationDelegate) {
+    /// Declare inputs from build settings and per-file flags before choosing a caching action.
+    func declareFileArguments(_ task: inout PlannedTaskBuilder, _ delegate: any TaskGenerationDelegate) {
         var index = 1
-        while index < commandLine.count {
-            let argument = commandLine[index].asString
+        while index < task.commandLine.count {
+            let argument = task.commandLine[index].asString
             index += 1
             guard argument.hasPrefix("--") else { continue }
             let option = argument.prefix { $0 != "=" }
@@ -61,19 +60,29 @@ extension IbtoolCompilerSupport {
             if option.endIndex != argument.endIndex {
                 let value = argument[argument.index(after: option.endIndex)...]
                 guard !value.isEmpty else { continue }
-                commandLine[index - 1] = .literal(ByteString(encodingAsUTF8: String(option)))
-                commandLine.insert(.literal(ByteString(encodingAsUTF8: String(value))), at: index)
+                task.commandLine[index - 1] = .literal(ByteString(encodingAsUTF8: String(option)))
+                task.commandLine.insert(.literal(ByteString(encodingAsUTF8: String(value))), at: index)
             }
-            guard index < commandLine.count else { break }
-            let operand = commandLine[index].asString
+            guard index < task.commandLine.count else { break }
+            let operand = task.commandLine[index].asString
             index += 1
             let parts = operand.split(separator: ":", maxSplits: prefixFields, omittingEmptySubsequences: false)
             guard let filename = parts.last, !filename.isEmpty else { continue }
-            let path = cbc.producer.defaultWorkingDirectory.join(filename)
-            if !inputs.contains(where: { $0.path == path }) {
-                inputs.append(option == "--bundle" ? delegate.createDirectoryTreeNode(path) : delegate.createNode(path))
+            let path = task.workingDirectory.join(filename)
+
+            // A script may redirect Current in Current/../File during the build. Wait for declared
+            // producers of the directory and file without requiring a file at the lexical path.
+            if Path(filename).hasEmbeddedParentReference {
+                task.runtimeInputPaths.append(option == "--bundle" ? path.withTrailingSlash : path)
+                task.alwaysExecuteTask = true
+                continue
             }
-            commandLine[index - 1] = .path(Path(operand[..<filename.startIndex] + path.str))
+
+            let inputPath = path.normalize()
+            if !task.inputs.contains(where: { $0.path == inputPath }) {
+                task.inputs.append(option == "--bundle" ? delegate.createDirectoryTreeNode(inputPath) : delegate.createNode(inputPath))
+            }
+            task.commandLine[index - 1] = .path(Path(operand[..<filename.startIndex] + path.str))
         }
     }
 

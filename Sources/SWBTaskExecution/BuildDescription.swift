@@ -82,6 +82,21 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
     /// Additional paths which invalidate the build description
     package let invalidationPaths: [Path]
 
+    struct RuntimeInputDependencies: Sendable {
+        /// Paths resolved when selecting producers, kept in their original spelling if resolution failed.
+        var resolvedPaths = [Path: Path]()
+        /// Ancestors whose declared outputs cover a runtime input.
+        var ownedDirectories = Set<Path>()
+    }
+
+    private let runtimeInputs: RuntimeInputDependencies
+
+    package func inputPathsHaveChanged(fs: any FSProxy) -> Bool {
+        runtimeInputs.resolvedPaths.contains { input, path in
+            (Self.resolvedInputPath(input, fs: fs) ?? input) != path
+        }
+    }
+
     /// Map of the files which are copied during the build operation, used for mapping diagnostics.
     package let copiedPathMap: [String: String]
 
@@ -231,6 +246,7 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
         dependencyGraphDiagnostic: Diagnostic,
         fs: any FSProxy,
         invalidationPaths: [Path],
+        runtimeInputs: BuildDescription.RuntimeInputDependencies,
         recursiveSearchPathResults: [RecursiveSearchPathResolver.CachedResult],
         copiedPathMap: [String: String],
         targetDependencies: [TargetDependencyRelationship],
@@ -256,6 +272,7 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
         self.dependencyGraphDiagnostic = dependencyGraphDiagnostic
         self.isBuildDirectoryCache = .init()
         self.invalidationPaths = invalidationPaths
+        self.runtimeInputs = runtimeInputs
         self.invalidationSignature = fs.filesSignature(invalidationPaths)
         self.recursiveSearchPathResults = recursiveSearchPathResults
         self.copiedPathMap = copiedPathMap
@@ -357,13 +374,78 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
         return true
     }
 
+    // Retain the producer's spelling unless a symlink changes the meaning of a parent traversal.
+    private static func resolvedInputPath(_ path: Path, fs: any FSProxy) -> Path? {
+        guard let parent = path.str.split(separator: "/").last(where: { $0 == ".." }) else { return path }
+        let prefix = Path(path.str[..<parent.endIndex])
+        guard let directory = try? fs.realpath(prefix) else { return nil }
+        if directory == (try? fs.realpath(prefix.normalize())) { return path.normalize() }
+        return directory.join(path.str[parent.endIndex...], preserveRoot: true, normalize: true)
+    }
+
+    private static func runtimeInputNodes(for input: Path, fs: any FSProxy, producers: [Ref<any PlannedNode>: [any PlannedTask]], runtimeInputs: inout RuntimeInputDependencies, bundleContents: inout [Path: [any PlannedNode]]) -> [any PlannedNode] {
+        // Scripts can declare files or entire directory trees as outputs. The two have distinct
+        // llbuild identifiers, even when the path is the same.
+        func producerNodes(for path: Path) -> [any PlannedNode] {
+            let nodes: [any PlannedNode] = [MakePlannedPathNode(path), MakePlannedDirectoryTreeNode(path)]
+            return nodes.filter { producers[Ref($0)] != nil }
+        }
+
+        // A script can own a directory through either kind of node. A plain MkDir only creates
+        // the directory and doesn't own its children.
+        func directoryOwners(of paths: [Path]) -> [any PlannedNode] {
+            paths.ancestors.sorted().flatMap { directory in
+                producerNodes(for: directory).filter { node in
+                    node is PlannedDirectoryTreeNode || producers[Ref(node)]?.contains(where: \.repairViaOwnershipAnalysis) == true
+                }
+            }
+        }
+
+        let directories = input.str.split(separator: "/").filter { $0 == ".." }.map { Path(input.str[..<$0.startIndex]).normalize() }
+        // Traversal only needs the directory itself. Its contents might be outputs of a sibling task.
+        var nodes: [any PlannedNode] = directories.compactMap { producerNodes(for: $0).first }
+        nodes.append(contentsOf: directoryOwners(of: directories))
+
+        // A producer may replace an existing link. Only resolve a link that no task owns.
+        let lookup = input.withoutTrailingSlash()
+        let resolved = nodes.isEmpty ? resolvedInputPath(lookup, fs: fs) : nil
+        if nodes.isEmpty {
+            runtimeInputs.resolvedPaths[lookup] = resolved ?? lookup
+        }
+        let path = resolved ?? lookup.normalize()
+        nodes.append(contentsOf: producerNodes(for: path))
+        let owners = directoryOwners(of: [path])
+        nodes.append(contentsOf: owners)
+        runtimeInputs.ownedDirectories.formUnion(owners.map(\.path))
+        if input.str.hasSuffix("/") {
+            // Until a traversal such as Contents/.. resolves, wait for producers inside Contents.
+            // Its lexical parent can be the entire project when the component is a generated link.
+            let root: Path
+            if resolved == nil, lookup.str.split(separator: "/").last(where: { $0 != "." }) == "..", let directory = directories.last {
+                root = directory
+            } else {
+                root = path
+            }
+            let contents = bundleContents.getOrInsert(root) {
+                producers.keys.lazy.map(\.instance).filter { root.isAncestor(of: $0.path) }.sorted { $0.identifier < $1.identifier }
+            }
+            nodes.append(contentsOf: contents)
+        }
+        return nodes
+    }
+
     package func diagnosticMessageForTaskInputWithoutProducer(path: Path, isDiscoveredDependency: Bool, task: any ExecutableTask, fs: any FSProxy) -> String? {
+        let runtimeInput = !isDiscoveredDependency && task.alwaysExecuteTask && path.hasEmbeddedParentReference
+        let path = runtimeInput ? Self.resolvedInputPath(path, fs: fs) ?? path.normalize() : path
         if !isPathInBuildDirectory(path: path, task: task, fs: fs) {
             return nil
         }
 
         // Inputs with no producer task issue a warning, because this indicates a missing dependency, the consequence of which may be incorrect builds or a missing file error due to llbuild scanning order.
         if !allOutputPaths.contains(path) {
+            if runtimeInput && ![path].ancestors.isDisjoint(with: runtimeInputs.ownedDirectories) {
+                return nil
+            }
             return "Missing creator task for \(isDiscoveredDependency ? "discovered dependency " : "")input node: '\(path.str)'. Did you forget to declare this node as an output of a script phase or custom build rule which produces it?"
         }
 
@@ -375,7 +457,7 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
     package func serialize<T: Serializer>(to serializer: T) {
         guard serializer.delegate is BuildDescriptionSerializerDelegate else { fatalError("delegate must be a BuildDescriptionSerializerDelegate") }
 
-        serializer.beginAggregate(22)
+        serializer.beginAggregate(24)
         serializer.serialize(dir)
         serializer.serialize(signature)
         // Serialize the tasks first so we can index into this array during deserialization.
@@ -401,6 +483,8 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
         serializer.serialize(dependencyGraphDiagnostic)
 
         serializer.serialize(invalidationPaths)
+        serializer.serialize(runtimeInputs.resolvedPaths)
+        serializer.serialize(runtimeInputs.ownedDirectories)
         serializer.serialize(invalidationSignature)
         serializer.serialize(recursiveSearchPathResults)
         serializer.serialize(copiedPathMap)
@@ -417,7 +501,7 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
         // Check that we have the appropriate delegate.
         guard let delegate = deserializer.delegate as? BuildDescriptionDeserializerDelegate else { throw DeserializerError.invalidDelegate("delegate must be a BuildDescriptionDeserializerDelegate") }
 
-        try deserializer.beginAggregate(22)
+        try deserializer.beginAggregate(24)
         self.dir = try deserializer.deserialize()
         self.signature = try deserializer.deserialize()
         self.allOutputPaths = try deserializer.deserialize()
@@ -442,6 +526,7 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
         self.dependencyGraphDiagnostic = try deserializer.deserialize()
         self.isBuildDirectoryCache = .init()
         self.invalidationPaths = try deserializer.deserialize()
+        self.runtimeInputs = try RuntimeInputDependencies(resolvedPaths: deserializer.deserialize(), ownedDirectories: deserializer.deserialize())
         self.invalidationSignature = try deserializer.deserialize()
         self.recursiveSearchPathResults = try deserializer.deserialize()
         self.copiedPathMap = try deserializer.deserialize()
@@ -577,6 +662,7 @@ package final class BuildDescriptionBuilder {
     /// Additional paths which invalidate the build description because they provide significant input to the build, e.g.
     /// user-provided module maps.
     private let invalidationPaths: [Path]
+    private let runtimeInputs: BuildDescription.RuntimeInputDependencies
 
     /// Map of the files which are copied during the build operation, used for mapping diagnostics.
     private let copiedPathMap: [String: String]
@@ -629,6 +715,7 @@ package final class BuildDescriptionBuilder {
         emitFrontendCommandLines: Bool,
         moduleSessionFilePath: Path?,
         invalidationPaths: [Path],
+        runtimeInputs: BuildDescription.RuntimeInputDependencies,
         recursiveSearchPathResults: [RecursiveSearchPathResolver.CachedResult],
         copiedPathMap: [String: String],
         outputPathsPerTarget: [ConfiguredTarget?: [Path]],
@@ -655,6 +742,7 @@ package final class BuildDescriptionBuilder {
         self.emitFrontendCommandLines = emitFrontendCommandLines
         self.moduleSessionFilePath = moduleSessionFilePath
         self.invalidationPaths = invalidationPaths
+        self.runtimeInputs = runtimeInputs
         self.recursiveSearchPathResults = recursiveSearchPathResults
         self.copiedPathMap = copiedPathMap
         self.outputPathsPerTarget = outputPathsPerTarget
@@ -808,6 +896,7 @@ package final class BuildDescriptionBuilder {
                 dependencyGraphDiagnostic: dependencyGraphDiagnostic,
                 fs: fs,
                 invalidationPaths: invalidationPaths,
+                runtimeInputs: runtimeInputs,
                 recursiveSearchPathResults: recursiveSearchPathResults,
                 copiedPathMap: copiedPathMap,
                 targetDependencies: targetDependencies,
@@ -1232,8 +1321,22 @@ extension BuildDescription {
         // FIXME: We should just get llbuild to support must-follow and must-precede in terms of commands, then we could ditch all of this.
         delegate.updateProgress(statusMessage: messageShortening == .full ? "Constructing" : "Computing build graph information", showInLog: false)
         var taskAdditionalInputs: [Ref<any PlannedTask>: BuildDescriptionBuilder.NodeList] = [:]
+        var runtimeInputs = RuntimeInputDependencies()
+        var bundleContents = [Path: [any PlannedNode]]()
         for task in sortedTasks {
             if delegate.cancelled { return nil }
+
+            if task.alwaysExecuteTask {
+                for input in task.execTask.inputPaths where input.hasEmbeddedParentReference {
+                    let list = taskAdditionalInputs[Ref(task)] ?? BuildDescriptionBuilder.NodeList()
+                    var seen = Set((task.inputs + task.outputs + list.nodes).map { Ref($0) })
+                    let nodes = runtimeInputNodes(for: input, fs: fs, producers: producers, runtimeInputs: &runtimeInputs, bundleContents: &bundleContents)
+                    for node in nodes where seen.insert(Ref(node)).inserted {
+                        list.nodes.append(node)
+                    }
+                    taskAdditionalInputs[Ref(task)] = list
+                }
+            }
 
             // If there are no relationships, continue.
             if task.mustPrecede.isEmpty {
@@ -1461,6 +1564,7 @@ extension BuildDescription {
             emitFrontendCommandLines: emitFrontendCommandLines,
             moduleSessionFilePath: moduleSessionFilePath,
             invalidationPaths: invalidationPaths,
+            runtimeInputs: runtimeInputs,
             recursiveSearchPathResults: recursiveSearchPathResults,
             copiedPathMap: copiedPathMap,
             outputPathsPerTarget: outputPathsPerTarget,

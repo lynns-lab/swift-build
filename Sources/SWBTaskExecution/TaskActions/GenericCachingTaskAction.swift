@@ -108,7 +108,8 @@ public final class GenericCachingTaskAction: TaskAction {
                 let path = fs.isSymlink(input) ? try fs.realpath(input) : input
                 return try await CASFSNode.import(path: path, fs: fs, cas: cas)
             }
-            cacheKey = CacheKey(arguments: layout.arguments, environmentBindings: task.environment, additionalSignatureData: task.additionalSignatureData, version: Self.version, inputIDs: inputIDs)
+            let executableDirectory = task.commandLine.first.flatMap { Path($0.asString).isAbsolute ? nil : task.workingDirectory }
+            cacheKey = CacheKey(arguments: layout.arguments, environmentBindings: task.environment, additionalSignatureData: task.additionalSignatureData, executableDirectory: executableDirectory, version: Self.version, inputIDs: inputIDs)
             keyObjectID = try await cacheKey.store(in: cas)
             emitCacheDebuggingRemark("cache key: \(keyObjectID)")
             if executionDelegate.enableTaskCacheKeyReporting {
@@ -424,15 +425,17 @@ fileprivate struct CacheKey {
     let arguments: [SandboxedArgument]
     let environmentBindings: EnvironmentBindings
     let additionalSignatureData: String
+    let executableDirectory: Path?
     let version: Int
     let inputIDs: [ToolchainDataID]
 
     func store(in cas: ToolchainCAS) async throws -> ToolchainDataID {
         let serializer = MsgPackSerializer()
-        serializer.beginAggregate(4)
+        serializer.beginAggregate(5)
         serializer.serialize(arguments)
         serializer.serialize(environmentBindings)
         serializer.serialize(additionalSignatureData)
+        serializer.serialize(executableDirectory)
         serializer.serialize(version)
         serializer.endAggregate()
         return try await cas.store(object: .init(data: serializer.byteString, refs: inputIDs))
@@ -443,12 +446,13 @@ fileprivate struct CacheKey {
             throw StubError.error("Could not load cached value")
         }
         let deserializer = MsgPackDeserializer(casObject.data)
-        try deserializer.beginAggregate(4)
+        try deserializer.beginAggregate(5)
         let arguments: [SandboxedArgument] = try deserializer.deserialize()
         let environmentBindings: EnvironmentBindings = try deserializer.deserialize()
         let additionalSignatureData: String = try deserializer.deserialize()
+        let executableDirectory: Path? = try deserializer.deserialize()
         let version: Int = try deserializer.deserialize()
-        return CacheKey(arguments: arguments, environmentBindings: environmentBindings, additionalSignatureData: additionalSignatureData, version: version, inputIDs: casObject.refs)
+        return CacheKey(arguments: arguments, environmentBindings: environmentBindings, additionalSignatureData: additionalSignatureData, executableDirectory: executableDirectory, version: version, inputIDs: casObject.refs)
     }
 }
 

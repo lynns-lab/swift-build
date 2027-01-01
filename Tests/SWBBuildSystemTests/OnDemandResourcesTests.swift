@@ -552,8 +552,9 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
                 "App": ProvisioningTaskInputs(identityHash: "Apple Development", identityName: "Dev Signing"),
             ]
 
+            let parameters = BuildParameters(configuration: "Debug", overrides: ["ENABLE_ACTOOL_TASK_CACHING": "YES", "CCHROOT": srcRoot.join("cchroot").str])
             let buildStartDate0 = Date()
-            try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .iOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+            try await tester.checkBuild(parameters: parameters, runDestination: .iOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
                 results.checkNoDiagnostics()
 
                 // Assets copied into correct asset packs
@@ -605,6 +606,8 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
                     return task
                 }
 
+                #expect(fs.exists(assetPackFoo.path.join("Assets.car")))
+
                 // OnDemandResources.plist
 
                 try checkOnDemandResourcesPlist(results, allAssetPacks0)
@@ -612,6 +615,13 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
                 // AssetPackManifest.plist
 
                 try checkAssetPackManifestPlist(results, allAssetPacks0, minModDate: buildStartDate0, precedingTasks: [resourceA, resourceB, resourceC, assetCatalog])
+            }
+
+            try fs.removeDirectory(srcRoot.join("build"))
+            try await tester.checkBuild(parameters: parameters, runDestination: .iOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+                results.checkNoErrors()
+                results.checkTaskExists(.matchRuleType("CompileAssetCatalogVariant"))
+                #expect(fs.exists(assetPackFoo.path.join("Assets.car")))
             }
         }
     }
