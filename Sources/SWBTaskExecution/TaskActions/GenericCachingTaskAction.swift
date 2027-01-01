@@ -98,9 +98,10 @@ public final class GenericCachingTaskAction: TaskAction {
         // Ingest the inputs
         let cacheKey: CacheKey
         let keyObjectID: ToolchainDataID
+        let inputIDs: [ToolchainDataID]
         var cacheHitToVerify: (id: ToolchainDataID, value: CachedValue)? = nil
         do {
-            let inputIDs = try await task.inputPaths.concurrentMap(maximumParallelism: 10) {
+            inputIDs = try await task.inputPaths.concurrentMap(maximumParallelism: 10) {
                 try await CASFSNode.import(path: $0, fs: executionDelegate.fs, cas: cas)
             }
             cacheKey = CacheKey(commandLine: task.commandLine, environmentBindings: task.environment, workingDirectory: task.workingDirectory, version: Self.version, inputIDs: inputIDs)
@@ -129,6 +130,8 @@ public final class GenericCachingTaskAction: TaskAction {
                         for (outputPath, outputID) in zip(task.outputPaths, cacheHit.outputRefs) {
                             group.addTask {
                                 let node = try await CASFSNode.load(id: outputID, cas: cas)
+                                let outputPath = outputPath.withoutTrailingSlash()
+                                Self.removeExistingOutput(at: outputPath, fs: executionDelegate.fs)
                                 try await node.export(at: outputPath, fs: executionDelegate.fs, cas: cas)
                             }
                         }
@@ -151,17 +154,19 @@ public final class GenericCachingTaskAction: TaskAction {
         let processDelegate = TaskProcessDelegate(outputDelegate: capturingOutputDelegate)
         do {
             try executionDelegate.fs.createDirectory(sandboxDirectory, recursive: true)
-            try await withTemporaryDirectory(dir: sandboxDirectory, removeTreeOnDeinit: !preserveSandboxDirectory) { sandboxDirectory in
+            try await withTemporaryDirectory(dir: sandboxDirectory, fs: executionDelegate.fs, removeTreeOnDeinit: !preserveSandboxDirectory) { sandboxDirectory in
                 defer {
                     if preserveSandboxDirectory {
                         emitCacheDebuggingRemark("preserving sandbox directory: \(sandboxDirectory.str)")
                     }
                 }
                 var inputRemappings: [Path: Path] = [:]
-                for (number, input) in task.inputPaths.enumerated() {
+                var inputExports: [(destination: Path, id: ToolchainDataID)] = []
+                for (number, (input, inputID)) in zip(task.inputPaths, inputIDs).enumerated() {
                     let remappedPath = sandboxDirectory.join("inputs/\(number)/").join(input.withoutTrailingSlash().basename)
                     try executionDelegate.fs.createDirectory(remappedPath.dirname, recursive: true)
                     inputRemappings[input.normalize()] = remappedPath
+                    inputExports.append((remappedPath, inputID))
                 }
                 var outputRemappings: [Path: Path] = [:]
                 var postExecutionCopies: [(Path, Path)] = []
@@ -208,10 +213,11 @@ public final class GenericCachingTaskAction: TaskAction {
                 let sandboxArgs = enableTaskSandboxEnforcement ? try Self.prepareSandboxEnforcementArgs(sandboxDirectory: sandboxDirectory, developerDirectory: developerDirectory, executionDelegate: executionDelegate) : []
 
                 try await withThrowingTaskGroup(of: Void.self) { group in
-                    for (source, destination) in inputRemappings {
+                    for (destination, inputID) in inputExports {
                         group.addTask {
-                            try executionDelegate.fs.copy(source, to: destination)
-                            emitCacheDebuggingRemark("copying input \(source) to \(destination)")
+                            let node = try await CASFSNode.load(id: inputID, cas: cas)
+                            try await node.export(at: destination, fs: executionDelegate.fs, cas: cas)
+                            emitCacheDebuggingRemark("exporting input \(cas.printID(inputID)) to \(destination)")
                         }
                     }
                     try await group.waitForAll()
@@ -229,11 +235,7 @@ public final class GenericCachingTaskAction: TaskAction {
                         for copy in postExecutionCopies {
                             group.addTask {
                                 emitCacheDebuggingRemark("copying output \(copy.0.str) to \(copy.1.str)")
-                                if executionDelegate.fs.isDirectory(copy.1) {
-                                    try? executionDelegate.fs.removeDirectory(copy.1)
-                                } else {
-                                    try? executionDelegate.fs.remove(copy.1)
-                                }
+                                Self.removeExistingOutput(at: copy.1, fs: executionDelegate.fs)
                                 try executionDelegate.fs.copy(copy.0, to: copy.1)
                             }
                         }
@@ -293,6 +295,14 @@ public final class GenericCachingTaskAction: TaskAction {
         }
 
         return executionResult
+    }
+
+    private static func removeExistingOutput(at path: Path, fs: any FSProxy) {
+        if fs.isDirectory(path) {
+            try? fs.removeDirectory(path)
+        } else {
+            try? fs.remove(path)
+        }
     }
 
     static func prepareSandboxEnforcementArgs(sandboxDirectory: Path, developerDirectory: Path, executionDelegate: any TaskExecutionDelegate) throws -> [String] {
