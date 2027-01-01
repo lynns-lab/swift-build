@@ -2550,6 +2550,10 @@ private extension Target {
         guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
         if let objectLibrary {
             let scope = objectLibrary.scope
+            if let outputs = context.globalProductPlan.plannedProductOutputs[objectLibrary.resolver.producer] {
+                let module = scope.evaluate(BuiltinMacros.PER_SLICE_MODULE_FILE_DIR).join(scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME) + ".swiftmodule")
+                if outputs.contains(module) { return true }
+            }
             guard let swift = context.lookupFileType(identifier: "sourcecode.swift") else { return false }
             return scope.generatesTestSources(BuildFilesProcessingContext(scope), globalScope: objectLibrary.resolver.settings.globalScope) || phase.containsFiles(ofType: swift, context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
         }

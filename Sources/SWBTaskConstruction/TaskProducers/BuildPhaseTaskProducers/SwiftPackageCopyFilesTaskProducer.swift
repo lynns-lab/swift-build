@@ -55,7 +55,11 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
                     // Outside a package product, direct framework references
                     // use the explicit copy phase.
                     if owner != nil || context.configuredTarget?.target.type == .packageProduct {
-                        buildFiles.append(file)
+                        if case .reference = file.buildableItem {
+                            buildFiles.append(BuildFile(copying: file, filePathResolver: resolver?.filePathResolver ?? context.filePathResolver))
+                        } else {
+                            buildFiles.append(file)
+                        }
                     }
                     if case .targetProduct(let guid) = file.buildableItem, let target = context.workspaceContext.workspace.target(for: guid) {
                         // If this is a package producer reference, visit it recursively.
@@ -154,7 +158,7 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
                 if case .targetProduct(let guid) = file.buildableItem {
                     return BuildFile(guid: file.guid, targetProductGuid: guid)
                 }
-                return file.platformFilters.isEmpty && file.buildConfigurationFilters.isEmpty ? file : BuildFile(unfiltered: file)
+                return file
             }
         } else {
             return []

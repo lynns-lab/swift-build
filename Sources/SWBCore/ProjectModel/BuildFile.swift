@@ -52,6 +52,10 @@ public final class BuildFile: ProjectModelItem {
 
     public let guid: String
 
+    /// A synthesized package copy resolves relative file references in the
+    /// package that declared them, even when the copy runs in a different project.
+    let packageFilePathResolver: FilePathResolver?
+
     /// The buildable item the build file refers to.
     public let buildableItem: BuildableItem
 
@@ -96,6 +100,7 @@ public final class BuildFile: ProjectModelItem {
 
     init(_ model: SWBProtocol.BuildFile, _ pifLoader: PIFLoader)
     {
+        packageFilePathResolver = nil
         guid = model.guid
         codeSignOnCopy = model.codeSignOnCopy
         removeHeadersOnCopy = model.removeHeadersOnCopy
@@ -122,6 +127,7 @@ public final class BuildFile: ProjectModelItem {
     }
 
     @_spi(Testing) public init(fromDictionary pifDict: ProjectModelItemPIF, withPIFLoader pifLoader: PIFLoader) throws {
+        packageFilePathResolver = nil
         guid = try Self.parseValueForKeyAsString(PIFKey_guid, pifDict: pifDict)
         codeSignOnCopy = try Self.parseValueForKeyAsBool(PIFKey_BuildFile_codeSignOnCopy, pifDict: pifDict)
         removeHeadersOnCopy = try Self.parseValueForKeyAsBool(PIFKey_BuildFile_removeHeadersOnCopy, pifDict: pifDict)
@@ -191,7 +197,8 @@ public final class BuildFile: ProjectModelItem {
     }
 
     /// The package has already selected this file for the consuming copy phase.
-    package init(unfiltered file: BuildFile) {
+    package init(copying file: BuildFile, filePathResolver: FilePathResolver) {
+        packageFilePathResolver = filePathResolver
         guid = file.guid
         buildableItem = file.buildableItem
         headerVisibility = file.headerVisibility
@@ -210,6 +217,7 @@ public final class BuildFile: ProjectModelItem {
     }
 
     public init(guid: String, targetProductGuid: String, platformFilters: Set<PlatformFilter> = Set(), buildConfigurationFilters: Set<BuildConfigurationFilter> = Set()) {
+        packageFilePathResolver = nil
         self.guid = guid
         self.codeSignOnCopy = true
         self.removeHeadersOnCopy = true

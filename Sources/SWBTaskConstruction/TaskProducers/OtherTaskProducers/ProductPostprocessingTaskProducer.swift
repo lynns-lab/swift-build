@@ -410,6 +410,15 @@ package final class ProductPostprocessingTaskProducer: PhasedTaskProducer, TaskP
         return variants.contains("normal") ? "normal" : (variants.first ?? "normal")
     }
 
+    // Code signing mutates the signed path. A task producing that path needs
+    // another output so phase gates can order it before the mutation.
+    static func producesSigningInput(_ outputs: [any PlannedNode], context: TaskProducerContext) -> Bool {
+        guard context.signingSettings != nil else { return false }
+        return pathsToSign(context.settings.globalScope, context.settings).contains { item in
+            outputs.contains { $0.path == item.path }
+        }
+    }
+
     /// Returns a list of files to sign for the current product.
     /// - returns: An array of tuples consisting of:
     ///     - *pathToSign*: The path to the file to sign.

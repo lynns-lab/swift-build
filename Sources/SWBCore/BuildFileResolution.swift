@@ -109,7 +109,7 @@ extension BuildFileResolution {
             }
         default:
             settingsForRef = settings
-            filePathResolverForRef = filePathResolver
+            filePathResolverForRef = buildFile.packageFilePathResolver ?? filePathResolver
             specLookupContext = self
         }
 

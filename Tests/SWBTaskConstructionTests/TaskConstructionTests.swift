@@ -4732,11 +4732,22 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
                 TestAggregateTarget(
                     "Aggregate",
                     dependencies: [
-                        "Tool",
+                        "Tool", "Scripted", "Custom",
                         "Framework",
                         "Application",
                     ]
                 ),
+                TestStandardTarget("Custom", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=profile]": "foo.c"]),
+                ], buildPhases: [TestSourcesBuildPhase(["foo.c"])], customTasks: [
+                    TestCustomTask(commandLine: ["cc", "$(SRCROOT)/foo.c", "-o", "$(TARGET_BUILD_DIR)/Custom_profile"], environment: [:], workingDirectory: "$(SRCROOT)", executionDescription: "Create profile", inputs: ["$(SRCROOT)/foo.c"], outputs: ["$(TARGET_BUILD_DIR)/Custom_profile"], enableSandboxing: false, preparesForIndexing: false),
+                ]),
+                TestStandardTarget("Scripted", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=profile]": "foo.c"]),
+                ], buildPhases: [
+                    TestSourcesBuildPhase(["foo.c"]),
+                    TestShellScriptBuildPhase(name: "Install Profile", originalObjectID: "InstallProfile", contents: #"cc "$SCRIPT_INPUT_FILE_0" -o "$SCRIPT_OUTPUT_FILE_0""#, inputs: ["$(SRCROOT)/foo.c"], outputs: ["$(TARGET_BUILD_DIR)/Scripted_profile"]),
+                ]),
                 TestStandardTarget(
                     "Tool",
                     type: .commandLineTool,
@@ -4764,6 +4775,8 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
         try fs.write(Path(SRCROOT).join("Info.plist"), contents: "<dict/>")
 
         await tester.checkBuild(runDestination: .macOS, fs: fs) { results in
+            results.checkTaskExists(.matchTargetName("Custom"), .matchRuleType("CodeSign"), .matchRuleItemBasename("Custom_profile"))
+            results.checkTaskExists(.matchTargetName("Scripted"), .matchRuleType("CodeSign"), .matchRuleItemBasename("Scripted_profile"))
             results.checkTarget("Tool") { target in
                 results.checkTask(.matchTarget(target), .matchRule(["CodeSign", "\(SRCROOT)/build/Debug/Tool_profile"])) { _ in }
                 results.checkTask(.matchTarget(target), .matchRule(["CodeSign", "\(SRCROOT)/build/Debug/Tool"])) { _ in }

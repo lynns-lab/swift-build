@@ -186,26 +186,32 @@ package final class BuildPlan: StaleFileRemovalContext {
                 }
             }
 
-            // Object libraries can be assembled, copied or supplied by scripts. A
-            // custom rule can also turn a header into a source or just another header.
-            // Plan those tasks before deciding which products to link and sign.
+            // A sources phase alone cannot predict what to link or sign when
+            // rules generate sources, scripts supply variants or a package links
+            // only dependencies. Publish their outputs before postprocessing.
             var libraries: [ProductPlanResultContext] = []
-            var ruleTargets: [ProductPlanResultContext] = []
+            var productTargets: [ProductPlanResultContext] = []
             for result in productPlanResultContexts {
                 guard let target = result.productPlan.forTarget?.target as? StandardTarget else { continue }
                 let context = result.productPlan.taskProducerContext
                 let scope = context.settings.globalScope
+                // installAPI needs to know which binaries a regular build would produce.
+                guard scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("build") else { continue }
                 if scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" {
                     libraries.append(result)
-                } else if !target.buildRules.isEmpty, scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("build"),
-                          target.sourcesBuildPhase?.buildFiles.contains(where: { file in
-                              (try? context.resolveBuildFileReference(file).fileType.conformsToAny(context.specRegistry.headerFileTypes)) == true
-                          }) == true {
-                    ruleTargets.append(result)
+                    continue
+                }
+                let packageWithoutSources = context.settings.project?.isPackage == true && target.sourcesBuildPhase?.buildFiles.isEmpty == true
+                let suppliedVariants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS).count > 1 && (!target.customTasks.isEmpty || target.buildPhases.contains { $0 is ShellScriptBuildPhase || $0 is CopyFilesBuildPhase })
+                let headerRules = !target.buildRules.isEmpty && target.sourcesBuildPhase?.buildFiles.contains(where: { file in
+                    (try? context.resolveBuildFileReference(file).fileType.conformsToAny(context.specRegistry.headerFileTypes)) == true
+                }) == true
+                if packageWithoutSources || suppliedVariants || headerRules {
+                    productTargets.append(result)
                 }
             }
             var remaining = producersToEvaluate
-            for batch in [libraries, ruleTargets] where !batch.isEmpty {
+            for batch in [libraries, productTargets] where !batch.isEmpty {
                 let ids = Set(batch.map(ObjectIdentifier.init))
                 func producesProduct(_ entry: Entry) -> Bool {
                     ids.contains(ObjectIdentifier(entry.resultContext)) && (entry.producer is SourcesTaskProducer || entry.producer is ShellScriptTaskProducer || entry.producer is CopyFilesTaskProducer || entry.producer is CustomTaskProducer)

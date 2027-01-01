@@ -222,10 +222,8 @@ final class ShellScriptTaskProducer: PhasedTaskProducer, TaskProducer, ShellBase
             context.note("Run script build phase '\(shellScriptBuildPhase.name)' will be run during every build because the option to run the script phase \"Based on dependency analysis\" is unchecked.")
         }
 
-        // If the script has no real outputs, add a virtual output node which can be used as a dependency.
-        //
-        // FIXME: This doesn't match Xcode's behavior yet, we need to always run the script if it has no outputs.
-        if outputs.isEmpty {
+        let hasNoOutputs = outputs.isEmpty
+        if hasNoOutputs || ProductPostprocessingTaskProducer.producesSigningInput(outputs, context: context) {
             var scriptGuid = shellScriptBuildPhase.guid
             if let configuredTarget = context.configuredTarget {
                 // The phase guid is not unique enough on its own when the target has been configured for multiple platforms.
@@ -233,7 +231,9 @@ final class ShellScriptTaskProducer: PhasedTaskProducer, TaskProducer, ShellBase
             }
             let outputNode = context.createVirtualNode("execute-shell-script-\(scriptGuid)")
             outputs.append(outputNode)
-            context.addShellScriptVirtualOutput(outputNode)
+            if hasNoOutputs {
+                context.addShellScriptVirtualOutput(outputNode)
+            }
         }
 
         if context.requiresEagerCompilation(scope) && !scope.evaluate(BuiltinMacros.EAGER_COMPILATION_ALLOW_SCRIPTS) {

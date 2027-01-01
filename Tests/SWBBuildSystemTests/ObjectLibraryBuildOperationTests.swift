@@ -54,7 +54,7 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                 task.checkCommandLineMatches([.anySequence, .suffix("/Vendor.objlib/args.resp"), .anySequence])
                 task.checkCommandLineContains(["-framework", "Vendor"])
             }
-            results.checkTaskExists(.matchTargetName("App"), .matchRuleType("Copy"), .matchRuleItemBasename("Vendor.framework"))
+            results.checkTaskExists(.matchTargetName("App"), .matchRuleType("Copy"), .matchRuleItemPattern(.suffix("/Package/Vendor.framework")))
             results.checkNoDiagnostics()
         }
     }
@@ -205,11 +205,12 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
     func nestedObjectLibraries(directReference: Bool) async throws {
         try await withTemporaryDirectory { tmpDirPath in
             let root = tmpDirPath.join("Object Libraries")
+            let input = directReference ? "value.h" : "value.swift"
             let toolInputs = directReference ? ["Outer", "Inner"] : ["Outer"]
             let project = TestProject(
                 "Project",
                 groupTree: TestGroup("Sources", children: [
-                    TestFile("main.c"), TestFile("value.swift"),
+                    TestFile("main.c"), TestFile(input),
                     TestFile("Forwarder.objlib", fileType: "compiled.object-library", sourceTree: .buildSetting("BUILT_PRODUCTS_DIR")),
                 ]),
                 buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: [
@@ -237,15 +238,17 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                         TestFrameworksBuildPhase([TestBuildFile(.target("Inner"))]),
                     ], dependencies: ["Inner"], productReferenceName: "$(EXECUTABLE_NAME)"),
                     TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [
-                        TestSourcesBuildPhase(["value.swift"]),
-                    ]),
+                        TestSourcesBuildPhase([TestBuildFile(input)]),
+                    ], buildRules: directReference ? [
+                        TestBuildRule(filePattern: "*.h", script: #"cp "$INPUT_FILE_PATH" "$SCRIPT_OUTPUT_FILE_0""#, outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/value.swift"]),
+                    ] : []),
                 ])
             let workspace = TestWorkspace("Test", sourceRoot: root, projects: [project])
             let tester = try await BuildOperationTester(getCore(), workspace, simulated: false)
             try await tester.fs.writeFileContents(root.join("Project/main.c")) {
                 $0 <<< "int value(void); int main(void) { return value(); }\n"
             }
-            try await tester.fs.writeFileContents(root.join("Project/value.swift")) {
+            try await tester.fs.writeFileContents(root.join("Project").join(input)) {
                 $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 0 }\n"
             }
 
@@ -262,7 +265,7 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
             }
             try await tester.checkNullBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"])
 
-            try await tester.fs.writeFileContents(root.join("Project/value.swift")) {
+            try await tester.fs.writeFileContents(root.join("Project").join(input)) {
                 $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 42 }\n"
             }
             try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in

@@ -24,6 +24,30 @@ import SWBTaskConstruction
 @Suite
 fileprivate struct InstallAPITaskConstructionTests: CoreBasedTests {
     @Test(.requireSDKs(.macOS))
+    func installAPIWithPackageObjects() async throws {
+        let configuration = try await TestBuildConfiguration("Debug", buildSettings: [
+            "PRODUCT_NAME": "$(TARGET_NAME)", "SUPPORTS_TEXT_BASED_API": "YES", "TAPI_EXEC": tapiToolPath.str,
+            "GENERATE_INFOPLIST_FILE": "YES", "CODE_SIGNING_ALLOWED": "NO",
+        ])
+        let project = TestProject("Client", groupTree: TestGroup("Sources", children: []), buildConfigurations: [configuration], targets: [
+            TestStandardTarget("Client", type: .framework, buildPhases: [
+                TestSourcesBuildPhase([]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Support"))]),
+            ], dependencies: ["Support"]),
+        ])
+        let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("value.c")]), buildConfigurations: [configuration], targets: [
+            TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("Objects"))]), dependencies: ["Objects"]),
+            TestStandardTarget("Objects", type: .objectLibrary, buildPhases: [TestSourcesBuildPhase(["value.c"])]),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package]))
+        await tester.checkBuild(BuildParameters(action: .installAPI, configuration: "Debug"), runDestination: .macOS) { results in
+            results.checkTaskExists(.matchTargetName("Client"), .matchRuleType("GenerateTAPI"), .matchRuleItemBasename("Client.tbd"))
+            results.checkNoTask(.matchRuleType("AssembleObjectLibrary"))
+            results.checkNoDiagnostics()
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
     func tbdNotSignedWhenNotProduced() async throws {
         let testProject = try await TestProject(
             "aProject",
