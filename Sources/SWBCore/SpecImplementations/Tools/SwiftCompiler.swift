@@ -1820,7 +1820,7 @@ public final class SwiftCompilerSpec : CompilerSpec, SpecIdentifierType, SwiftDi
 
             let usingLegacyDriver = cbc.scope.evaluate(BuiltinMacros.OTHER_SWIFT_FLAGS).contains("-disallow-use-new-driver")
             let abiDescriptorPath: Path? = !usingLegacyDriver &&
-                cbc.producer.isApplePlatform &&
+                cbc.producer.isApplePlatform && cbc.scope.evaluate(BuiltinMacros.PLATFORM_NAME) != "none-macho" &&
                 toolSpecInfo.toolFeatures.has(.emitABIDescriptor) &&
                 compilationMode.canEmitABIDescriptor &&
                 cbc.scope.evaluate(BuiltinMacros.SWIFT_INSTALL_MODULE_ABI_DESCRIPTOR) ?
@@ -3076,10 +3076,7 @@ public final class SwiftCompilerSpec : CompilerSpec, SpecIdentifierType, SwiftDi
 
     public static func shouldPlanAutolinkExtractTask(scope: MacroEvaluationScope, producer: any CommandProducer) -> Bool {
         let containsSwiftSources = (producer.configuredTarget?.target as? StandardTarget)?.sourcesBuildPhase?.containsSwiftSources(producer, producer, scope, producer.filePathResolver) == true
-        // Bare-metal triples such as armv7em-apple-none-macho get a placeholder SDK variant with no
-        // Apple build-version platform, so the SDK-level image format falls back to ELF. SwiftPM conveys
-        // the real object format through LLVM_TARGET_TRIPLE_SUFFIX ("-macho"), and Mach-O objects carry
-        // no autolink section for swift-autolink-extract to read.
+        // Clients using the generic bare-metal SDK can still select Mach-O through the triple suffix.
         let isMachOEnvironment = scope.evaluate(BuiltinMacros.LLVM_TARGET_TRIPLE_SUFFIX) == "-macho"
         let platformRequiresAutolinkExtract = scope.evaluate(BuiltinMacros.PLATFORM_REQUIRES_SWIFT_AUTOLINK_EXTRACT) && !isMachOEnvironment
         let linkerOutputTypeRequiresAutolinkExtract = scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "mh_object"

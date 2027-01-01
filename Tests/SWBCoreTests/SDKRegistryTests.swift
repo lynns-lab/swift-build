@@ -104,6 +104,14 @@ import SWBProtocol
         #expect(sdk.targetBuildVersionPlatform() == .macOS)
     }
 
+    @Test(.requirePlatform("none-macho"))
+    func synthesizedBareMetalMachOSwiftSDK() async throws {
+        let sdk = try await synthesizedSwiftSDK(platformName: "none-macho", triple: "armv7em-apple-none-macho")
+        let variant = try #require(sdk.defaultVariant)
+        #expect(variant.imageFormat == .macho)
+        #expect(variant.buildVersionPlatformID == nil)
+    }
+
     /// Non-Darwin Swift SDKs must not get a build version platform ID, so that they keep the non-Mach-O image format.
     @Test(.requirePlatform("linux"))
     func synthesizedLinuxSwiftSDKHasNoBuildVersionPlatformID() async throws {

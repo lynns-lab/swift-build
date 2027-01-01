@@ -1,0 +1,31 @@
+//===----------------------------------------------------------------------===//
+//
+// This source file is part of the Swift open source project
+//
+// Copyright (c) 2025 Apple Inc. and the Swift project authors
+// Licensed under Apache License v2.0 with Runtime Library Exception
+//
+// See http://swift.org/LICENSE.txt for license information
+// See http://swift.org/CONTRIBUTORS.txt for the list of Swift project authors
+//
+//===----------------------------------------------------------------------===//
+
+(
+    {
+        Domain = none-macho;
+        Identifier = com.apple.pbx.linkers.libtool;
+        Type = Linker;
+        BasedOn = "generic-unix:com.apple.pbx.linkers.libtool";
+        Options = (
+            {
+                // This setting is shared with the Darwin linker.
+                Name = __INPUT_FILE_LIST_PATH__;
+                Type = Path;
+                Condition = "$(LIBTOOL_USE_RESPONSE_FILE)";
+                DefaultValue = "$(LINK_FILE_LIST_$(CURRENT_VARIANT)_$(CURRENT_SLICE_UNVERSIONED))";
+                CommandLineArgs = ("@$(value)");
+                IsInputDependency = Yes;
+            },
+        );
+    },
+)
