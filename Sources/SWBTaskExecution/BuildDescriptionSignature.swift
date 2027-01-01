@@ -75,6 +75,14 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
     let sdkInputsSignature: FilesSignature
     let overridingSDKInputs: [String]?
 
+    /// The paths of the registered toolchains, in the registry's fixed order.
+    ///
+    /// External toolchains can move between builds without any other input changing: the Metal Toolchain component
+    /// is mounted under a new random directory name each time (e.g. after a reboot). Tool paths inside the build
+    /// description point into that directory, so a moved toolchain forces a fresh build description rather than
+    /// reusing one that references a path that no longer exists.
+    let toolchainPaths: [Path]
+
     fileprivate init(_ request: BuildPlanRequest) {
         workspaceSignature = request.workspaceContext.workspace.signature
         buildRequestParameters = request.buildRequest.parameters
@@ -121,6 +129,10 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         // independently of Xcode — force a fresh build description instead of reusing a stale one from disk.
         sdkInputsSignature = request.workspaceContext.core.sdkInputsSignature
         overridingSDKInputs = request.buildRequestContext.overridingSDKInputs
+
+        // Include where each toolchain lives, so a toolchain that moved (e.g. the Metal Toolchain's cryptex mount,
+        // renamed on every mount) forces a fresh build description instead of reusing one with stale tool paths.
+        toolchainPaths = request.workspaceContext.core.toolchainRegistry.toolchains.map(\.path)
     }
 }
 

@@ -34,7 +34,7 @@ import SWBMacro
                 enablePrescanCaching: true, reportRequiredTargetDependencies: .no, linkerResponseFilePath: nil,
                 linkerResponseFileFormat: .unixShellQuotedSpaceSeparated, dependencyFilteringRootPath: nil,
                 sdkInputsSignature: sdkInputsSignature, explicitModuleSDKInputsSignature: explicitModule, verifyScannerDependencies: false,
-                scannerDiagnosticsOutputPath: nil, diagnosticAttachmentInfo: nil, casFSIngestion: nil)
+                scannerDiagnosticsOutputPath: nil, casFSIngestion: nil)
             return try payload.computeGlobalSignature(fs: PseudoFS(), workingDirectory: .root)
         }
         #expect(try signature("first") != signature("second"))
