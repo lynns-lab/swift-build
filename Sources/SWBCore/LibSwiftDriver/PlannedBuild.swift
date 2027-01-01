@@ -186,11 +186,9 @@ public struct SwiftDriverJob: Serializable, CustomDebugStringConvertible {
 }
 
 /// Shares the storage of identical Swift driver job arguments (`-Xcc`, `-fmodule-map-file=...`, `-I`, ...) between all jobs planned for one build.
-///
-/// Explicit module jobs of different modules repeat most of their arguments, so each distinct argument is converted to a `ByteString` only once.
-/// Thread safe, as jobs are planned concurrently.
 public final class SwiftDriverArgumentInterner: Sendable {
-    private let table = SWBMutex<[String: SWBUtil.ByteString]>([:])
+    // Canonically equivalent strings can name different files. Intern the bytes passed to the compiler.
+    private let table = SWBMutex<Set<SWBUtil.ByteString>>([])
 
     public init() {}
 
@@ -202,14 +200,7 @@ public final class SwiftDriverArgumentInterner: Sendable {
     /// The lock is taken once per call, not once per argument.
     public func intern(_ args: [String]) -> [SWBUtil.ByteString] {
         table.withLock { table in
-            args.map { arg in
-                if let existing = table[arg] {
-                    return existing
-                }
-                let new = SWBUtil.ByteString(encodingAsUTF8: arg)
-                table[arg] = new
-                return new
-            }
+            args.map { table.insert(SWBUtil.ByteString(encodingAsUTF8: $0)).memberAfterInsert }
         }
     }
 }

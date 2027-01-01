@@ -1180,7 +1180,7 @@ final class OperationDelegate: BuildOperationDelegate {
         }()
         let settingsInfo = operation.targetSettingsInfo(for: configuredTarget)
         let project = workspaceContext.workspace.project(for: target)
-        let info = BuildOperationTargetInfo(name: target.name, type: targetType, projectInfo: BuildOperationProjectInfo(name: project.name, path: project.xcodeprojPath.str, isPackage: project.isPackage, isNameUniqueInWorkspace: workspaceContext.workspace.projects(named: project.name).count <= 1), configurationName: settingsInfo?.configurationName ?? "", configurationIsDefault: false, sdkCanonicalName: settingsInfo?.sdkCanonicalName ?? "")
+        let info = BuildOperationTargetInfo(name: target.name, type: targetType, projectInfo: BuildOperationProjectInfo(name: project.name, path: project.xcodeprojPath.str, isPackage: project.isPackage, isNameUniqueInWorkspace: workspaceContext.workspace.projects(named: project.name).count <= 1), configurationName: settingsInfo?.configurationName ?? "", configurationIsDefault: false, sdkCanonicalName: settingsInfo?.sdkCanonicalName)
         request.send(BuildOperationTargetStarted(id: targetID, guid: configuredTarget.target.guid, info: info))
 
         // Mark the target as started, if necessary.

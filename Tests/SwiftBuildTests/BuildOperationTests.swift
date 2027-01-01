@@ -1204,6 +1204,36 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
         }
     }
 
+    @Test
+    func cleanExternalTargetWithoutSDK() async throws {
+        try await withTemporaryDirectory { temporaryDirectory in
+            try await withAsyncDeferrable { deferrable in
+                let testSession = try await TestSWBSession(temporaryDirectory: temporaryDirectory)
+                await deferrable.addBlock {
+                    await #expect(throws: Never.self) { try await testSession.close() }
+                }
+
+                let target = TestExternalTarget("External", toolPath: "/usr/bin/true", workingDirectory: temporaryDirectory.path.str, buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["SDKROOT": "missing.sdk"])])
+                let project = TestProject("Project", groupTree: TestGroup("Group"), targets: [target])
+                try await testSession.sendPIF(TestWorkspace("Workspace", sourceRoot: temporaryDirectory.path, projects: [project]))
+
+                var request = SWBBuildRequest()
+                request.buildCommand = .cleanBuildFolder(style: .legacy)
+                request.parameters.action = "build"
+                request.parameters.configurationName = "Debug"
+                request.add(target: SWBConfiguredTarget(guid: target.guid, parameters: nil))
+                let events = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
+                let started = try #require(events.compactMap { event in
+                    if case let .targetStarted(info) = event { return info }
+                    return nil
+                }.only)
+                #expect(started.sdkroot == nil)
+                #expect(started.configurationName == "Debug")
+                XCTAssertLastBuildEvent(events)
+            }
+        }
+    }
+
     /// Test that we don't assert or corrupt session state if the service terminates from underneath us after session creation.
     @Test(.requireHostOS(.macOS))
     func serviceCrashRecovery() async throws {

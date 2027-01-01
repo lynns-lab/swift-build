@@ -23,6 +23,14 @@ import SWBMacro
 
 @Suite fileprivate struct CommandLineSpecTests: CoreBasedTests {
     @Test
+    func swiftDriverArgumentsPreserveUTF8() {
+        let arguments = ["caf\u{e9}.swift", "cafe\u{301}.swift", "caf\u{e9}.swift"]
+        let interner = SwiftDriverArgumentInterner()
+        #expect(interner.intern(arguments) == arguments.map { ByteString(encodingAsUTF8: $0) })
+        #expect(interner.count == 2)
+    }
+
+    @Test
     func swiftPrescanKeyChangesWithSDKInputs() throws {
         func signature(_ sdkInputsSignature: String, explicitModule: String? = nil) throws -> ByteString {
             let payload = SwiftDriverPayload(
