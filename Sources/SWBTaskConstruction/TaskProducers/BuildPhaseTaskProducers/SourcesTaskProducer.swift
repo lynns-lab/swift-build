@@ -341,10 +341,6 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         return dSYM && !["staticlib", "mh_object", "objectlib"].contains(scope.evaluate(BuiltinMacros.MACH_O_TYPE))
     }
 
-    private func isObjectInput(_ fileType: FileTypeSpec) -> Bool {
-        fileType.conformsTo(identifier: "compiled.mach-o.objfile") || fileType.conformsTo(identifier: "compiled.object-library")
-    }
-
     /// Emit a warning when a static-library dependency does not build the variant the consumer is
     /// being built for, so the linker will silently fall back to the un-varianted product.
     private func warnIfVariantMissingFromStaticDep(buildFile: BuildFile, fileType: FileTypeSpec, scope: MacroEvaluationScope) {
@@ -357,7 +353,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
         // Only warn for statically-linked dependencies
         let isStaticInput = fileType.conformsTo(context.lookupFileType(identifier: "archive.ar")!)
-            || isObjectInput(fileType)
+            || fileType.conformsTo(identifier: "compiled.mach-o.objfile")
+            || fileType.conformsTo(identifier: "compiled.object-library")
         guard isStaticInput else { return }
 
         // Only warn for dependencies built in the same current build graph
@@ -378,7 +375,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         guard let frameworksPhase = frameworksBuildPhase else { return ([], []) }
 
         // Compute the flattened list of build files after expanding package product targets.
-        let buildFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
+        var buildFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
+        let directCount = buildFiles.count
+        var seenObjectLibraries = Set<Path>()
 
         // Add libraries specifiers for each item in the phase.
         //
@@ -389,7 +388,12 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         // library dependencies that also have INVOKE_SSAF enabled (see ssafDependencySidecarPath below).
         var ssafDependencyInputs: [Path] = []
         let consumerInvokesSSAF = scope.evaluate(BuiltinMacros.INVOKE_SSAF)
-        for buildFile in buildFiles {
+        var index = 0
+        while index < buildFiles.count {
+            let buildFile = buildFiles[index]
+            let isNested = index >= directCount
+            index += 1
+
             // Package system libraries impart linker settings but have no binary to resolve.
             // Keep their references in the shared flattened list for eager-linking eligibility.
             if case .targetProduct(let guid) = buildFile.buildableItem,
@@ -400,38 +404,59 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
             // Resolve the buildable reference.
             var (_, settingsForRef, absolutePath, fileType): (Reference, Settings?, Path, FileTypeSpec)
+            let reference: Reference?
 
-            switch buildFile.buildableItem {
-            case .reference, .targetProduct:
-                do {
-                    (_, settingsForRef, absolutePath, fileType) = try self.context.resolveBuildFileReference(buildFile)
-
-                    if scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING) {
-                        // Object files and object library response files are passed by absolute
-                        // path, so the linker's image suffix cannot select the producer's variant.
-                        if isObjectInput(fileType) {
-                            let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
-                            (_, settingsForRef, absolutePath, fileType) = try self.context.resolveBuildFileReference(buildFile, inVariant: variant)
-                        }
-                        // Emit a warning when the dependency is a static library or an object file, and does not build the variant we are currently building.
-                        warnIfVariantMissingFromStaticDep(buildFile: buildFile, fileType: fileType, scope: scope)
+            do {
+                switch buildFile.buildableItem {
+                case .reference, .targetProduct:
+                    (reference, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile)
+                case .namedReference(let name, let fileTypeIdentifier):
+                    reference = nil
+                    settingsForRef = nil
+                    absolutePath = Path(name) // This path isn't actually absolute, but `LinkerSpec.LibrarySpecifier` supports that case.
+                    if let type = context.lookupFileType(identifier: fileTypeIdentifier) {
+                        fileType = type
+                    } else {
+                        context.error("Could not lookup file type '\(fileTypeIdentifier)'")
+                        continue
                     }
-                } catch WorkspaceErrors.missingPackageProduct(let packageName) {
-                    context.missingPackageProduct(packageName, buildFile, frameworksPhase)
-                    continue
-                } catch {
-                    context.error("Unable to resolve build file: \(buildFile) (\(error))")
-                    continue
                 }
-            case .namedReference(let name, let fileTypeIdentifier):
-                settingsForRef = nil
-                absolutePath = Path(name) // This path isn't actually absolute, but `LinkerSpec.LibrarySpecifier` supports that case.
-                if let type = context.lookupFileType(identifier: fileTypeIdentifier) {
-                    fileType = type
-                } else {
-                    context.error("Could not lookup file type '\(fileTypeIdentifier)'")
-                    continue
+
+                let isObjectLibrary = fileType.conformsTo(identifier: "compiled.object-library")
+                if isNested && !isObjectLibrary { continue }
+
+                let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
+                if variantAware, reference != nil {
+                    warnIfVariantMissingFromStaticDep(buildFile: buildFile, fileType: fileType, scope: scope)
                 }
+                if isObjectLibrary {
+                    // A literal product reference may name the normal variant or use a platform-specific extension.
+                    var variantScope: MacroEvaluationScope?
+                    if reference is ProductReference, let producer = settingsForRef?.globalScope {
+                        let variant = variantAware ? scope.evaluate(BuiltinMacros.CURRENT_VARIANT) : "normal"
+                        let producerVariant = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
+                        absolutePath = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerVariant.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+                        variantScope = producerVariant
+                    }
+
+                    // The assembler owns only its target's objects. Pass nested libraries to the
+                    // final linker with their own Swift module paths and linker arguments.
+                    guard seenObjectLibraries.insert(absolutePath).inserted else { continue }
+                    if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib", let variantScope, let phase = (settingsForRef?.target as? StandardTarget)?.frameworksBuildPhase {
+                        let filters = BuildFilesProcessingContext(try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH)))
+                        buildFiles.append(contentsOf: context.computeFlattenedFrameworksPhaseBuildFiles(filters, in: phase))
+                    }
+                } else if variantAware, let reference, fileType.conformsTo(identifier: "compiled.mach-o.objfile") {
+                    // Ld's image suffix does not apply to objects passed by absolute path.
+                    let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
+                    (_, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile, reference: reference, inVariant: variant)
+                }
+            } catch WorkspaceErrors.missingPackageProduct(let packageName) {
+                context.missingPackageProduct(packageName, buildFile, frameworksPhase)
+                continue
+            } catch {
+                context.error("Unable to resolve build file: \(buildFile) (\(error))")
+                continue
             }
 
             // Link using search paths unless the reference is in a different project, in which case we use a full path (to support legacy build locations, primarily).
@@ -1234,7 +1259,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     if components.contains("build") {
                         createLinkerTask = true
                     } else {
-                        createLinkerTask = hasObjectInputs
+                        createLinkerTask = !linkerInputNodes.isEmpty
                     }
                 // Otherwise, we should not link in installAPI.
                 } else if isForAPI {

@@ -1634,9 +1634,8 @@ extension TaskProducerContext {
     }
 
     /// Compute the flattened list of build files from the frameworks build phase after expanding package product targets.
-    func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext) -> [BuildFile] {
-        guard let buildPhaseTarget = configuredTarget?.target as? BuildPhaseTarget,
-              let frameworksPhase = buildPhaseTarget.frameworksBuildPhase else { return [] }
+    func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, in phase: FrameworksBuildPhase? = nil) -> [BuildFile] {
+        guard let frameworksPhase = phase ?? (configuredTarget?.target as? BuildPhaseTarget)?.frameworksBuildPhase else { return [] }
 
         // The ordered list of output files.
         var result = [BuildFile]()

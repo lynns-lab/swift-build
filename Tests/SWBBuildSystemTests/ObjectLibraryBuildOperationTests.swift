@@ -164,58 +164,63 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
         }
     }
 
-    @Test(.requireSDKs(.macOS))
-    func nestedObjectLibraries() async throws {
+    @Test(.requireSDKs(.macOS), arguments: [false, true])
+    func nestedObjectLibraries(directReference: Bool) async throws {
         try await withTemporaryDirectory { tmpDirPath in
             let root = tmpDirPath.join("Object Libraries")
+            let toolInputs = directReference ? ["Outer", "Inner"] : ["Outer"]
             let project = TestProject(
                 "Project",
-                groupTree: TestGroup("Sources", children: [TestFile("main.c"), TestFile("value.c")]),
+                groupTree: TestGroup("Sources", children: [TestFile("main.c"), TestFile("value.swift")]),
                 buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: [
                     "PRODUCT_NAME": "$(TARGET_NAME)",
                     "CODE_SIGNING_ALLOWED": "NO",
+                    "SWIFT_VERSION": try await swiftVersion,
+                    "LINKER_DRIVER": "auto",
                     "BUILD_VARIANTS": "normal debug",
                     "ENABLE_VARIANT_AWARE_STATIC_LINKING": "YES",
                 ])],
                 targets: [
                     TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
                         TestSourcesBuildPhase([]),
-                        TestFrameworksBuildPhase([TestBuildFile(.target("Outer"))]),
-                    ], dependencies: ["Outer"]),
+                        TestFrameworksBuildPhase(toolInputs.map { TestBuildFile(.target($0)) }),
+                    ], dependencies: toolInputs.map { TestTargetDependency($0) }),
                     TestStandardTarget("Outer", type: .objectLibrary, buildPhases: [
                         TestSourcesBuildPhase(["main.c"]),
+                        TestFrameworksBuildPhase([TestBuildFile(.target("Forwarder"))]),
+                    ], dependencies: ["Forwarder"]),
+                    TestStandardTarget("Forwarder", type: .objectLibrary, buildPhases: [
+                        TestSourcesBuildPhase([]),
                         TestFrameworksBuildPhase([TestBuildFile(.target("Inner"))]),
-                    ], dependencies: ["Inner"], productReferenceName: "$(EXECUTABLE_NAME)"),
+                    ], dependencies: ["Inner"]),
                     TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [
-                        TestSourcesBuildPhase(["value.c"]),
-                    ], productReferenceName: "$(EXECUTABLE_NAME)"),
+                        TestSourcesBuildPhase(["value.swift"]),
+                    ]),
                 ])
             let workspace = TestWorkspace("Test", sourceRoot: root, projects: [project])
             let tester = try await BuildOperationTester(getCore(), workspace, simulated: false)
             try await tester.fs.writeFileContents(root.join("Project/main.c")) {
                 $0 <<< "int value(void); int main(void) { return value(); }\n"
             }
-            try await tester.fs.writeFileContents(root.join("Project/value.c")) {
-                $0 <<< "int value(void) { return 0; }\n"
+            try await tester.fs.writeFileContents(root.join("Project/value.swift")) {
+                $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 0 }\n"
             }
 
             try await tester.checkBuild(runDestination: .macOS, persistent: true) { results in
                 results.checkNoDiagnostics()
-                results.checkTask(.matchTargetName("Outer"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("debug")) { task in
-                    task.checkCommandLineMatches([.anySequence, .suffix("/Inner_debug.objlib/args.resp"), .anySequence])
-                }
                 results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
-                    task.checkCommandLineMatches([.anySequence, .suffix("/Outer_debug.objlib/args.resp"), .anySequence])
+                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence, .suffix("/Outer_debug.objlib/args.resp"), .anySequence])
+                    #expect(task.commandLineAsStrings.filter { $0.hasSuffix("/Inner_debug.objlib/args.resp") }.count == 1)
                 }
             }
             try await tester.checkNullBuild(runDestination: .macOS, persistent: true)
 
-            try await tester.fs.writeFileContents(root.join("Project/value.c")) {
-                $0 <<< "int value(void) { return 42; }\n"
+            try await tester.fs.writeFileContents(root.join("Project/value.swift")) {
+                $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 42 }\n"
             }
             try await tester.checkBuild(runDestination: .macOS, persistent: true) { results in
                 results.checkNoDiagnostics()
-                results.checkTaskExists(.matchTargetName("Outer"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
+                results.checkTaskExists(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
                 results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal"))
             }
         }
