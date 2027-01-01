@@ -483,10 +483,15 @@ fileprivate struct BuildDescriptionConstructionTests: CoreBasedTests {
                 projects: [
                     TestPackageProject(
                         "aProject",
-                        groupTree: TestGroup("SomeFiles"),
+                        groupTree: TestGroup("SomeFiles", children: [TestFile("client.m")]),
                         buildConfigurations: [
                             TestBuildConfiguration("Debug", buildSettings: [
-                                "PRODUCT_NAME": "$(TARGET_NAME)"
+                                "PRODUCT_NAME": "$(TARGET_NAME)",
+                                "DEFINES_MODULE": "NO",
+                                "HEADERMAP_USES_VFS": "NO",
+                                "CLANG_ENABLE_MODULES": "YES",
+                                "CLANG_USE_RESPONSE_FILE": "NO",
+                                "CLANG_ENABLE_EXPLICIT_MODULES": "NO",
                             ])
                         ],
                         targets: [
@@ -502,7 +507,7 @@ fileprivate struct BuildDescriptionConstructionTests: CoreBasedTests {
                                         "SUPPORTED_PLATFORMS": "macosx iphoneos iphonesimulator appletvos appletvsimulator watchos watchsimulator",
                                     ]),
                                 ],
-                                buildPhases: [ TestFrameworksBuildPhase([
+                                buildPhases: [TestSourcesBuildPhase(["client.m"]), TestFrameworksBuildPhase([
                                     TestBuildFile(.target("PackageLib")), TestBuildFile(.target("Utility")), TestBuildFile(.target("PackageLibProduct2")), TestBuildFile(.target("Mock"))]) ],
                                 dependencies: ["PackageLib", "Utility", "PackageLibProduct2", "Mock"]
                             ),
@@ -523,8 +528,17 @@ fileprivate struct BuildDescriptionConstructionTests: CoreBasedTests {
                                 dependencies: ["PackageLib2", "Utility"]
                             ),
                             TestStandardTarget("PackageLib2", type: .swiftPMStaticTarget),
-                            TestStandardTarget("Utility", type: .swiftPMStaticTarget, buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["PACKAGE_TARGET_NAME_CONFLICTS_WITH_PRODUCT_NAME": (conflictsWithPackageProduct ? "YES" : "NO")])], dynamicTargetVariantName: offerDynamicVariant ? "Utility-dynamic" : ""),
-                            TestStandardTarget("Utility-dynamic", type: .framework),
+                            TestAggregateTarget("ModuleSettings", buildConfigurations: [
+                                TestBuildConfiguration("Debug", impartedBuildProperties: TestImpartedBuildProperties(buildSettings: ["EXPORT_MODULE": "YES"])),
+                            ]),
+                            TestStandardTarget(
+                                "Utility", type: .swiftPMStaticTarget,
+                                buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["PACKAGE_TARGET_NAME_CONFLICTS_WITH_PRODUCT_NAME": (conflictsWithPackageProduct ? "YES" : "NO")])],
+                                buildPhases: [TestFrameworksBuildPhase([TestBuildFile(.target("ModuleSettings"))])],
+                                dependencies: ["ModuleSettings"],
+                                dynamicTargetVariantName: offerDynamicVariant ? "Utility-dynamic" : ""
+                            ),
+                            TestStandardTarget("Utility-dynamic", type: .framework, buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["DEFINES_MODULE": "$(EXPORT_MODULE)", "MODULEMAP_FILE": "module.modulemap"])]),
                             TestPackageProductTarget("Mock", frameworksBuildPhase: TestFrameworksBuildPhase()),
                         ]
                     )]
@@ -578,6 +592,9 @@ fileprivate struct BuildDescriptionConstructionTests: CoreBasedTests {
         try await withTesterForPackageDiamondProblemDiagnosticWithTargets(offerDynamicVariant: true) { tester, tmpDir in
             try await tester.checkBuildDescription(BuildParameters(configuration: "Debug", arena: arenaInfo(from: tmpDir.join("build"))), runDestination: .macOS) { results in
                 results.checkNoDiagnostics()
+                let client = try #require(results.buildDescription.allConfiguredTargets.first { $0.target.name == "PackageLibProduct" })
+                let compile = try #require(results.buildDescription.taskStore.tasksForTarget(client).first { $0.ruleInfo.first == "CompileC" })
+                #expect(compile.commandLineAsStrings.contains("-ivfsoverlay"))
             }
         }
     }

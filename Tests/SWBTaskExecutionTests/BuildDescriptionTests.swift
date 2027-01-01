@@ -560,7 +560,7 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
         try await withTemporaryDirectory { tmpDirPath in
             try await withAsyncDeferrable { deferrable in
                 let toolGUID = "TOOL-GUID"
-                func testWorkspace(_ name: String, includeTool: Bool) -> TestWorkspace {
+                func testWorkspace(_ name: String, toolName: String?) -> TestWorkspace {
                     TestWorkspace(
                         name,
                         sourceRoot: tmpDirPath.join(name),
@@ -569,18 +569,17 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
                                 "aProject",
                                 groupTree: TestGroup("Sources", children: [TestFile("a.c")]),
                                 buildConfigurations: [TestBuildConfiguration("Debug")],
-                                targets: includeTool ? [
-                                    TestStandardTarget("Tool", guid: toolGUID, type: .commandLineTool, buildPhases: [TestSourcesBuildPhase(["a.c"])]),
-                                ] : [])
+                                targets: toolName.map { [
+                                    TestStandardTarget($0, guid: toolGUID, type: .commandLineTool, buildPhases: [TestSourcesBuildPhase(["a.c"])]),
+                                ] } ?? [])
                         ])
                 }
 
-                let workspace1 = try await testWorkspace("WS1", includeTool: true).load(getCore())
-                // A later workspace generation (distinct signature) that still contains the target, as after a PIF
-                // re-transfer / unrelated edit.
-                let workspaceStillHasTarget = try await testWorkspace("WS2", includeTool: true).load(getCore())
+                let workspace1 = try await testWorkspace("WS1", toolName: "Tool").load(getCore())
+                // A rename preserves the target GUID but changes the configured target identifier.
+                let workspaceStillHasTarget = try await testWorkspace("WS2", toolName: "RenamedTool").load(getCore())
                 // A later workspace generation where the target was removed.
-                let workspaceTargetRemoved = try await testWorkspace("WS3", includeTool: false).load(getCore())
+                let workspaceTargetRemoved = try await testWorkspace("WS3", toolName: nil).load(getCore())
 
                 let fs = PseudoFS()
                 let manager = BuildDescriptionManager(fs: fs, buildDescriptionMemoryCacheEvictionPolicy: .never)
@@ -602,6 +601,10 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
                 // clients depend on this after a PIF change (see ArenaIndexingInfoTests.useBuildDescriptionAfterPIFChange).
                 let reused = try await manager.getNewOrCachedBuildDescription(cachedOnlyRequest(for: workspaceStillHasTarget), clientDelegate: clientDelegate, constructionDelegate: MockTestBuildDescriptionConstructionDelegate())
                 #expect(reused?.buildDescription.ID == id)
+                let stored = try #require(info.buildDescription.allConfiguredTargets.only)
+                let current = stored.replacingTarget(try #require(workspaceStillHasTarget.target(for: toolGUID)))
+                let expected = try #require(info.buildDescription.targetSettingsInfo(for: stored))
+                #expect(reused?.buildDescription.targetSettingsInfo(for: current)?.configurationName == expected.configurationName)
 
                 // A workspace generation that no longer contains the target is rejected rather than returning the stale
                 // description (which would later trap resolving the removed target).

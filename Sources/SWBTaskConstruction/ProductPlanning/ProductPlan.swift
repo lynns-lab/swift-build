@@ -111,15 +111,11 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
     let buildDirectories: BuildDirectoryContext
 
     /// Whether this build requires a VFS.
-    var needsVFS: Bool { return needsVFSCache.getValue(self) }
-    private var needsVFSCache = LazyCache { (plan: GlobalProductPlan) -> Bool in
+    private(set) var needsVFS = false
+
+    private static func computeNeedsVFS(targets: some Sequence<ConfiguredTarget>, targetSettings: (ConfiguredTarget) -> Settings) -> Bool {
         // We enable the VFS iff some target provides a user-defined module.
-        for ct in plan.targetGateNodes.keys {
-            if plan.getTargetSettings(ct).globalScope.evaluate(BuiltinMacros.DEFINES_MODULE) {
-                return true
-            }
-        }
-        return false
+        targets.contains { targetSettings($0).globalScope.evaluate(BuiltinMacros.DEFINES_MODULE) }
     }
 
     /// Maps targets to the set of macro implementations they should load when compiling Swift code.
@@ -398,6 +394,9 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
         if UserDefaults.enableDiagnosingDiamondProblemsWhenUsingPackages && !planRequest.buildRequest.enableIndexBuildArena {
             resolveDiamondProblemsInPackages(dependenciesByTarget: directlyLinkedDependenciesByTarget, diagnosticDelegate: delegate)
         }
+
+        // Resolving a package diamond can substitute a framework that defines the only module.
+        self.needsVFS = Self.computeNeedsVFS(targets: self.targetGateNodes.keys, targetSettings: getTargetSettings)
 
         // Sort based on order from build graph to preserve any fixed ordering from the scheme.
         self.allTargets = Array(self.targetGateNodes.keys).sorted { (a, b) -> Bool in

@@ -25,6 +25,9 @@ struct SwiftDriverSDKSignatures: Sendable {
 }
 
 public protocol SwiftGlobalExplicitDependencyGraph : AnyObject {
+    /// Shares the storage of identical job arguments between all jobs planned for this graph
+    var argumentInterner: SwiftDriverArgumentInterner { get }
+
     /// Register a collection of driver jobs in the graph, de-duplicating them in the process
     /// - Parameters:
     ///   - jobs: A collection of explicit-dependency build jobs from a given Swift Driver invocation
@@ -206,6 +209,8 @@ public final class SwiftModuleDependencyGraph: SwiftGlobalExplicitDependencyGrap
     /// Incremental build state being written in the background, by key.
     private var pendingWrites: [String: PendingWrite] = [:]
     private var globalExplicitDependencyTracker = GlobalExplicitDependencyTracker()
+
+    public let argumentInterner = SwiftDriverArgumentInterner()
 
     /// A write of a driver's incremental build state, started in the background, and its diagnostics once it finishes.
     private final class PendingWrite: Sendable {
