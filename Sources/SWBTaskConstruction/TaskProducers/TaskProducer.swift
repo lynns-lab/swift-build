@@ -900,7 +900,7 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
                     return true
                 }
                 if resolved == nil || resolved?.fileType.conformsTo(identifier: "compiled.object-library") == true {
-                    let product = try? objectLibrary(for: file, reference: resolved?.reference, path: path, owner: nil, scope: scope, filters: context)
+                    let product = try? objectLibrary(for: file, reference: resolved?.reference, path: path, owner: nil, scope: scope)
                     return product?.hasInputs ?? true
                 }
                 return resolved?.fileType.conformsTo(identifier: "compiled.mach-o.objfile") == true
@@ -1635,7 +1635,7 @@ extension TaskProducerContext {
         }
     }
 
-    func objectLibrary(for file: BuildFile, reference: Reference?, path: Path, owner: FrameworksPhaseResolver?, scope: MacroEvaluationScope, filters: BuildFilesProcessingContext) throws -> ObjectLibraryProduct? {
+    func objectLibrary(for file: BuildFile, reference: Reference?, path: Path, owner: FrameworksPhaseResolver?, scope: MacroEvaluationScope) throws -> ObjectLibraryProduct? {
         let resolver: any BuildFileResolution = owner ?? self
         let target: ConfiguredTarget
         let settings: Settings
@@ -1646,7 +1646,7 @@ extension TaskProducerContext {
                 globalProductPlan.dependencies(of: $0).filter { $0.target === product }.only
             } ?? ConfiguredTarget(parameters: settings.parameters, target: product)
             explicitVariant = nil
-        } else if let match = objectLibraryProducer(for: file, path: path, owner: owner, filters: filters) {
+        } else if let match = objectLibraryProducer(for: file, path: path, owner: owner) {
             target = match.target
             settings = match.settings
             explicitVariant = match.variant == "normal" ? nil : match.variant
@@ -1669,7 +1669,7 @@ extension TaskProducerContext {
         return ObjectLibraryProduct(resolver: library, scope: slice, path: output, aliases: aliases, usesFallback: variantAware && requested != "normal" && variant == "normal")
     }
 
-    private func objectLibraryProducer(for file: BuildFile, path: Path, owner: FrameworksPhaseResolver?, filters: BuildFilesProcessingContext) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
+    private func objectLibraryProducer(for file: BuildFile, path: Path, owner: FrameworksPhaseResolver?) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
         let path = path.normalize()
         func match(_ target: ConfiguredTarget, _ settings: Settings) -> (ConfiguredTarget, Settings, String)? {
             guard settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib",
@@ -1689,6 +1689,7 @@ extension TaskProducerContext {
         // Only consider declared dependencies whose output matches the complete path.
         guard globalProductPlan.planRequest.buildRequest.dependencyScope == .buildRequest, let client else { return nil }
         let resolver: any BuildFileResolution = owner ?? self
+        let filters = BuildFilesProcessingContext(resolver.settings.globalScope)
         for dependency in client.target.dependencies where filters.currentPlatformFilter.matches(dependency.platformFilters) && filters.currentBuildConfigurationFilter.matches(dependency.buildConfigurationFilters) {
             guard let target = workspaceContext.workspace.dynamicTarget(for: dependency.guid, dynamicallyBuildingTargets: dynamicallyBuildingTargets) as? StandardTarget else { continue }
             let settings = resolver.settingsForProductReferenceTarget(target, parameters: client.parameters)
@@ -1806,19 +1807,47 @@ struct ObjectLibraryProduct {
     let aliases: [Path]
     let usesFallback: Bool
 
-    // Check inputs in the producer's resolved configuration, variant and architecture.
+    // A forwarding target only produces a library if at least one of its inputs
+    // survives filtering in the producer's configuration, variant and architecture.
     var hasInputs: Bool {
+        var pending = [self]
+        var visited = Set<Path>()
+        while let product = pending.popLast() {
+            guard visited.insert(product.path).inserted else { continue }
+            let filters = BuildFilesProcessingContext(product.scope)
+            if product.hasLocalInputs(filters) { return true }
+
+            let context = product.resolver.context
+            for (file, owner) in context.computeFlattenedFrameworksPhaseBuildFiles(filters, in: product.resolver) {
+                let resolver = owner ?? product.resolver
+                let resolved = try? resolver.resolveBuildFileReference(file)
+                if let type = resolved?.fileType {
+                    if type.conformsTo(identifier: "compiled.mach-o.objfile") || (type.conformsTo(identifier: "archive.ar") && product.resolver.settings.project?.isPackage == true) {
+                        return true
+                    }
+                    guard type.conformsTo(identifier: "compiled.object-library") else { continue }
+                }
+                guard let path = resolved?.absolutePath ?? resolver.namedObjectLibraryPath(file) else { continue }
+                guard let library = try? context.objectLibrary(for: file, reference: resolved?.reference, path: path, owner: resolver, scope: product.scope) else {
+                    // Prebuilt libraries have no producer to inspect.
+                    return true
+                }
+                pending.append(library)
+            }
+        }
+        return false
+    }
+
+    private func hasLocalInputs(_ filters: BuildFilesProcessingContext) -> Bool {
         guard let target = resolver.producer.target as? StandardTarget else { return true }
-        let filters = BuildFilesProcessingContext(scope)
-        if scope.generatesAppleGenericVersioningFile(filters) || target.sourcesBuildPhase.map({ scope.generatesKernelExtensionModuleInfoFile(filters, resolver.settings, $0) }) == true {
+        if scope.evaluate(BuiltinMacros.GENERATE_PRELINK_OBJECT_FILE) || scope.generatesAppleGenericVersioningFile(filters) || target.sourcesBuildPhase.map({ scope.generatesKernelExtensionModuleInfoFile(filters, resolver.settings, $0) }) == true {
             return true
         }
         return target.buildPhases.contains { phase in
-            if phase is HeadersBuildPhase { return false }
+            if phase is HeadersBuildPhase || phase is FrameworksBuildPhase { return false }
             guard let phase = phase as? BuildPhaseWithBuildFiles else { return true }
             return phase.buildFiles.contains { file in
-                let path = (try? resolver.resolveBuildFileReference(file).absolutePath) ?? resolver.namedObjectLibraryPath(file)
-                guard let path else {
+                guard let path = try? resolver.resolveBuildFileReference(file).absolutePath else {
                     return filters.currentPlatformFilter.matches(file.platformFilters) && filters.currentBuildConfigurationFilter.matches(file.buildConfigurationFilters)
                 }
                 return !filters.isExcluded(path, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters)

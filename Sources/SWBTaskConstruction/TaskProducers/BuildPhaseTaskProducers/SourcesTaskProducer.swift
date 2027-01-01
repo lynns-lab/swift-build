@@ -429,7 +429,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
                 let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
                 if isObjectLibrary {
-                    if let library = try context.objectLibrary(for: buildFile, reference: reference, path: absolutePath, owner: owner, scope: scope, filters: buildFilesContext) {
+                    if let library = try context.objectLibrary(for: buildFile, reference: reference, path: absolutePath, owner: owner, scope: scope) {
                         absolutePath = library.path
                         guard visitedObjectLibraries.insert(absolutePath).inserted, library.hasInputs else { continue }
                         libraryItem = .targetProduct(guid: library.resolver.producer.target.guid)
