@@ -64,6 +64,30 @@ import Testing
 
     @Test
     @PluginExtensionSystemActor
+    func extensionsAreScopedToTheirPointAndManager() {
+        struct OtherPoint: ExtensionPoint {
+            typealias ExtensionProtocol = any TestExtensionProtocol
+            static let name = "OtherPoint"
+        }
+
+        let manager = MutablePluginManager(pluginLoadingFilter: { _ in true })
+        manager.registerExtensionPoint(TestExtensionPoint())
+        manager.registerExtensionPoint(OtherPoint())
+        manager.register(ExtA(), type: TestExtensionPoint.self)
+        manager.register(ExtB(), type: OtherPoint.self)
+        #expect(manager.extensions(of: TestExtensionPoint.self).count == 1)
+        let frozen = manager.finalize()
+        manager.register(ExtC(), type: TestExtensionPoint.self)
+
+        #expect(manager.extensions(of: TestExtensionPoint.self).count == 2)
+        let original = frozen.extensions(of: TestExtensionPoint.self)
+        #expect(original.count == 1)
+        #expect(original.first is ExtA)
+        #expect(frozen.extensions(of: OtherPoint.self).first is ExtB)
+    }
+
+    @Test
+    @PluginExtensionSystemActor
     func extensionsHaveStableOrderingAfterFreezing() async {
         let allExtensions: [any TestExtensionProtocol] = [
             ExtA(), ExtB(), ExtC(), ExtD(),
