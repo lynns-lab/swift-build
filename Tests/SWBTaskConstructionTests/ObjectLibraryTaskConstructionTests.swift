@@ -313,6 +313,9 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         try fs.write(Path("/tmp/Test/Package/Headers.xcfilelist"), contents: "$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/Generated.h")
         try fs.write(Path("/tmp/Test/Package/Outputs.xcfilelist"), contents: "$(TARGET_BUILD_DIR)/Scripted.objlib/args.resp\n$(TARGET_BUILD_DIR)/Scripted.objlib/input.o")
         if dependencyScope == .buildRequest {
+            let slice = Path("/tmp/Test/Package/Prebuilt.objlib").join(RunDestinationInfo.macOS.targetArchitecture)
+            try fs.createDirectory(slice, recursive: true)
+            try fs.write(slice.join("args.resp"), contents: "input.o")
             let products = Path("/tmp/Test/Package/build/Development")
             for name in ["Outer.objlib", "Inner.objlib", "Inner_debug.objlib", "Filtered_debug.objlib", "Prelinked.objlib", "Prelinked_debug.objlib", "Named.objlib", "Named_debug.objlib", "Generated.objlib", "Scripted.objlib", "Copied.objlib", "Custom_debug.objlib"] {
                 try fs.createDirectory(products.join(name), recursive: true)
@@ -341,7 +344,8 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 let suffix = variant == "normal" ? "" : "_debug"
                 results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem(variant)) { task in
                     let arguments = Array(task.commandLineAsStrings)
-                    var expected = ["Outer.objlib", "Inner\(suffix).objlib", "Prebuilt.objlib"]
+                    var expected = ["Outer.objlib", "Inner\(suffix).objlib"]
+                    if dependencyScope == .workspace { expected.append("Prebuilt.objlib") }
                     if variant == "debug" {
                         expected.append("Filtered_debug.objlib")
                     }
@@ -363,7 +367,8 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                             #expect(task.inputs.contains { $0.path.str.hasSuffix("/Scripted.objlib/input.o") })
                         }
                     }
-                    #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib/args.resp"))
+                    let slice = dependencyScope == .buildRequest ? "/\(results.runDestinationTargetArchitecture)" : ""
+                    #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib\(slice)/args.resp"))
                     #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp") == (variant == "normal"))
                     task.checkCommandLineMatches([.anySequence, .suffix("/Inner\(suffix).objlib/args.resp"), .anySequence, "-lSupport", .anySequence])
                     let modules = arguments.filter { $0.hasSuffix("/Inner.swiftmodule") }

@@ -434,8 +434,13 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         if library.usesFallback {
                             warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                         }
-                    } else if objectLibraryIndices[absolutePath] != nil {
-                        continue
+                    } else {
+                        if objectLibraryIndices[absolutePath] != nil { continue }
+                        let slice = absolutePath.join(scope.evaluate(BuiltinMacros.CURRENT_ARCH))
+                        if context.hasPrebuiltObjectLibrary(at: slice) {
+                            objectLibraryAliases = [absolutePath]
+                            absolutePath = slice
+                        }
                     }
                 } else if variantAware, let reference {
                     // Ld's image suffix does not apply to objects passed by absolute path.
@@ -1032,6 +1037,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             let scope = scope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
 
             // Create a virtual node to represent the final linked binary, needed to enforce ordering w.r.t. dsymutil.
+            let multiArchObjects = baseArchs.count > 1 && scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib"
             let binaryOutput = targetBuildDir.join(scope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
             let linkedBinaryNode = context.createVirtualNode("Linked Binary \(binaryOutput.str)")
             var dsymutilInputNodes: [any PlannedNode] = []
@@ -1300,7 +1306,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         commandOrderingOutputsPreviewDylib = [linkedBinaryPreviewDylibNode].compactMap { $0 }
                         commandOrderingOutputsBlankInjectionDylib = [linkedBinaryPreviewBlankInjectionDylibNode].compactMap { $0 }
                     } else {
-                        output = scope.evaluate(BuiltinMacros.PER_SLICE_OBJECT_FILE_DIR).join("Binary").join(scope.evaluate(BuiltinMacros.EXECUTABLE_NAME))
+                        // An object library is a directory. Its architecture-specific response
+                        // files refer directly to the objects in their final location.
+                        output = multiArchObjects ? binaryOutput.join(arch) : scope.evaluate(BuiltinMacros.PER_SLICE_OBJECT_FILE_DIR).join("Binary").join(scope.evaluate(BuiltinMacros.EXECUTABLE_NAME))
                         commandOrderingOutputs = []
 
                         outputPreviewDylib = binaryPreviewDylibOutput.map { scope.evaluate(BuiltinMacros.PER_SLICE_OBJECT_FILE_DIR).join("Binary").join($0.basename) }
@@ -1545,8 +1553,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 await self.context.settings.productType?.addInstallAPITasks(self, scope, context.tapiSpec.discoveredCommandLineToolSpecInfo(context, scope, context.globalProductPlan.delegate) as? DiscoveredTAPIToolSpecInfo, &tasks, destination: .eagerLinkingTBDDir)
             }
 
-            // Lipo the linked binaries if there's more than one of them.
-            if perArchBinaries.count > 1 {
+            if multiArchObjects {
+                tasks.append(context.createGateTask(perArchBinaries.map(context.createNode), output: linkedBinaryNode))
+            } else if perArchBinaries.count > 1 {
                 await appendGeneratedTasks(&tasks, options: [.linking, .linkingRequirement, .unsignedProductRequirement]) { delegate in
                     await context.lipoSpec.constructTasks(CommandBuildContext(producer: context, scope: scope, inputs: perArchBinaries.map { FileToBuild(context: context, absolutePath: $0) }, output: binaryOutput, commandOrderingOutputs: [linkedBinaryNode]), delegate)
                 }

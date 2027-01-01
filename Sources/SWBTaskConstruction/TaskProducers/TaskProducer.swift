@@ -843,7 +843,11 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
         if !forArch {
             if !scope.evaluate(BuiltinMacros.PRODUCT_TYPE_HAS_STUB_BINARY), let configuredTarget, let outputs = globalProductPlan.plannedProductOutputs[configuredTarget] {
                 let product = scope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(scope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
-                return outputs.contains(product) || (scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" && outputs.contains(product.join("args.resp")))
+                if outputs.contains(product) { return true }
+                guard scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" else { return false }
+                return outputs.contains(product.join("args.resp")) || scope.evaluate(BuiltinMacros.ARCHS_BASE).contains { arch in
+                    outputs.contains(product.join(arch)) || outputs.contains(product.join(arch).join("args.resp"))
+                }
             }
             let triples = triplesForStrings(scope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE)) {
                 self.error("Internal error: \($0) for TARGET_TRIPLES_BASE in TaskProducerContext.willProduceBinary().")
@@ -1671,6 +1675,12 @@ extension TaskProducerContext {
         return result
     }
 
+    func hasPrebuiltObjectLibrary(at directory: Path) -> Bool {
+        let response = directory.join("args.resp")
+        access(path: response)
+        return fs.exists(response)
+    }
+
     private func objectLibrary(for file: BuildFile, reference: Reference?, path: Path, owner: FrameworksPhaseResolver?, scope: MacroEvaluationScope) throws -> ObjectLibraryProduct? {
         let resolver: any BuildFileResolution = owner ?? self
         let target: ConfiguredTarget
@@ -1695,7 +1705,8 @@ extension TaskProducerContext {
         let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
         let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
         let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
-        let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
+        let arch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
+        let slice = try variantScope.subscope(bindingTripleForArch: arch)
         let library = FrameworksPhaseResolver(context: self, settings: settings, scope: slice, producer: target)
         var aliases = settings.objectLibraryPaths(for: variant)
         let outputs = globalProductPlan.plannedProductOutputs[target]
@@ -1716,17 +1727,17 @@ extension TaskProducerContext {
             standard?.buildPhases.contains(where: { $0 is ShellScriptBuildPhase || $0 is CopyFilesBuildPhase }) == true ||
             hasMatchingRule()
         )
-        func produces(_ path: Path) -> Bool {
-            if let outputs { return outputs.contains(path) }
-            guard supplied else { return false }
-            access(path: path)
-            return fs.exists(path)
+        // A scoped build can reuse a multi-architecture product even when the
+        // current request selects only one architecture. Scripts may supply a flat library.
+        let slices = aliases.map { $0.join(arch) }
+        let directory = (slices + aliases).first { path in
+            if let outputs { return outputs.contains(path) || outputs.contains(path.join("args.resp")) }
+            return library.configuredTarget == nil && hasPrebuiltObjectLibrary(at: path)
         }
-        let directory = aliases.first { (outputs != nil && produces($0)) || produces($0.join("args.resp")) }
-        let output = directory ?? producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH)).normalize()
+        let output = directory ?? (producer.evaluate(BuiltinMacros.ARCHS_BASE).count > 1 ? slices[0] : aliases[0])
         let response = output.join("args.resp")
         var inputs = [output]
-        if produces(response) {
+        if outputs?.contains(response) ?? (directory != nil) {
             // Scripts may declare the individual files rather than the directory.
             // Object changes must trigger a relink even if the response file is unchanged.
             if let outputs {
@@ -1738,7 +1749,7 @@ extension TaskProducerContext {
         if variant != "normal" && explicitVariant == nil {
             aliases += settings.objectLibraryPaths(for: "normal")
         }
-        return ObjectLibraryProduct(resolver: library, scope: slice, path: output, inputs: inputs, supplied: directory != nil, aliases: aliases, usesFallback: variantAware && requested != "normal" && variant == "normal")
+        return ObjectLibraryProduct(resolver: library, scope: slice, path: output, inputs: inputs, supplied: directory != nil && (outputs != nil || supplied), aliases: aliases, usesFallback: variantAware && requested != "normal" && variant == "normal")
     }
 
     private func objectLibraryProducer(for file: BuildFile, path: Path, owner: FrameworksPhaseResolver?) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
