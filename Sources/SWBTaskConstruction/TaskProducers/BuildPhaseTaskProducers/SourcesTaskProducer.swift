@@ -761,7 +761,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 // The XCFramework needs to be inspected here to determine what type of linkage is actually going to be done. This is more work than I'd like to do here, but there isn't really an alternative.
 
                 let xcframeworkPath = absolutePath
-                guard let xcframework = try? context.globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: xcframeworkPath) else {
+                guard let xcframework = try? await context.globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: xcframeworkPath) else {
                     // Let the XCFrameworkTaskProducer log an errors here as this should only occur when an XCFramework is referenced on disk but is not actually present.
                     continue
                 }
@@ -771,7 +771,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     continue
                 }
 
-                guard let target = context.configuredTarget, let outputFilePaths = context.globalProductPlan.xcframeworkContext.outputFiles(xcframeworkPath: xcframeworkPath, target: target) else {
+                guard let target = context.configuredTarget, let configuration = context.globalProductPlan.xcframeworkContext.copyConfiguration(xcframeworkPath: xcframeworkPath, target: target) else {
                     // Let the XCFrameworkTaskProducer log an error here
                     continue
                 }
@@ -825,7 +825,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     swiftModulePaths: [:],
                     swiftModuleAdditionalLinkerArgResponseFilePaths: [:],
                     prefix: prefix,
-                    explicitDependencies: outputFilePaths,
+                    explicitDependencies: configuration.outputs,
                     xcframeworkSourcePath: xcframeworkPath,
                     privacyFile: nil
                 ))
@@ -1867,7 +1867,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                             var xcFramework: XCFramework? = nil
                             do {
                                 // We need to get the XCFramework from the library being copied.  This logic is the current way to do this.
-                                xcFramework = try XCFramework(path: xcframeworkSourcePath, fs: context.fs)
+                                xcFramework = try await context.globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: xcframeworkSourcePath)
                             } catch {
                                 context.error(error.localizedDescription)
                             }
