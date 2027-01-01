@@ -720,6 +720,162 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
         }
     }
 
+    enum ScanFailure: CaseIterable {
+        case none
+        case beforeHeaderChange
+        case afterHeaderChange
+    }
+
+    /// Verifies that a header added to an umbrella directory is seen by a scan which reruns because its source file changed in the same build.
+    ///
+    /// The scanner reuses scanning PCMs from the module cache, which persists across builds. It only knows an umbrella directory changed if the build system reports it, and llbuild only learns that before the scan runs if the scan task asks for its directory dependencies to be checked first. Without both, the scan reuses the stale PCM, the scan misses the module the new header imports, and the umbrella module can't be built.
+    ///
+    /// A failed scan can occur before or after the header changes. The next successful scan must see the new header in both cases.
+    @Test(.requireSDKs(.host), .requireDependencyScannerDirectoryDependencies, .requireDependencyScannerInvalidatedPaths, .requireLLBuild(apiVersion: 21), arguments: ScanFailure.allCases)
+    func explicitModulesUmbrellaDirectoryDependencyWithSourceChange(failedBuildInBetween: ScanFailure) async throws {
+        try await withTemporaryDirectory { tmpDirPath in
+            let testWorkspace = TestWorkspace(
+                "Test",
+                sourceRoot: tmpDirPath.join("Test"),
+                projects: [
+                    TestProject(
+                        "aProject",
+                        groupTree: TestGroup(
+                            "Sources",
+                            children: [
+                                TestFile("file.m"),
+                            ]),
+                        buildConfigurations: [TestBuildConfiguration(
+                            "Debug",
+                            buildSettings: [
+                                "PRODUCT_NAME": "$(TARGET_NAME)",
+                                "CLANG_ENABLE_MODULES": "YES",
+                                "_EXPERIMENTAL_CLANG_EXPLICIT_MODULES": "YES",
+                                "OTHER_CFLAGS": "$(inherited) -I\(tmpDirPath.join("Test/aProject/UmbrellaHeaders").strWithPosixSlashes) -I\(tmpDirPath.join("Test/aProject/OtherHeaders").strWithPosixSlashes)",
+                            ])],
+                        targets: [
+                            TestStandardTarget(
+                                "Library",
+                                type: .staticLibrary,
+                                buildPhases: [
+                                    TestSourcesBuildPhase(["file.m"]),
+                                ]),
+                        ])])
+
+            let tester = try await BuildOperationTester(getCore(), testWorkspace, simulated: false)
+
+            let umbrellaDir = testWorkspace.sourceRoot.join("aProject/UmbrellaHeaders")
+            let otherDir = testWorkspace.sourceRoot.join("aProject/OtherHeaders")
+            let sourcePath = testWorkspace.sourceRoot.join("aProject/file.m")
+
+            // A module only the new header depends on. If the scan misses the new header, it misses this module too, and the umbrella module can't be built.
+            try await tester.fs.writeFileContents(otherDir.join("module.modulemap")) { stream in
+                stream <<<
+                """
+                module OtherMod {
+                    header "Other.h"
+                    export *
+                }
+                """
+            }
+
+            try await tester.fs.writeFileContents(otherDir.join("Other.h")) { stream in
+                stream <<<
+                """
+                typedef int OtherInt;
+                """
+            }
+
+            try await tester.fs.writeFileContents(umbrellaDir.join("module.modulemap")) { stream in
+                stream <<<
+                """
+                module UmbrellaMod {
+                    umbrella "."
+                    export *
+                }
+                """
+            }
+
+            try await tester.fs.writeFileContents(umbrellaDir.join("First.h")) { stream in
+                stream <<<
+                """
+                void first_fn(void);
+                """
+            }
+
+            try await tester.fs.writeFileContents(sourcePath) { stream in
+                stream <<<
+                """
+                @import UmbrellaMod;
+
+                void use(void) {
+                    first_fn();
+                }
+                """
+            }
+
+            try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                results.checkTask(.matchRuleType("ScanDependencies")) { _ in }
+                results.checkTask(.matchRuleType("PrecompileModule")) { _ in }
+                results.checkNoDiagnostics()
+            }
+
+            // The scanning PCM is only invalidated if it was built before the next build's scanner starts, and the comparison is in whole seconds.
+            try await _Concurrency.Task.sleep(for: .seconds(2))
+
+            func addHeader() async throws {
+                try await tester.fs.writeFileContents(umbrellaDir.join("Second.h")) { stream in
+                    stream <<<
+                    """
+                    @import OtherMod;
+                    void second_fn(OtherInt);
+                    """
+                }
+            }
+
+            if failedBuildInBetween == .afterHeaderChange {
+                try await addHeader()
+            }
+
+            if failedBuildInBetween != .none {
+                try await tester.fs.writeFileContents(sourcePath) { stream in
+                    stream <<<
+                    """
+                    @import MissingModule;
+                    """
+                }
+
+                try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                    results.checkError(.contains("MissingModule"))
+                    results.checkError(.prefix("Command ScanDependencies failed."), failIfNotFound: false)
+                }
+            }
+
+            if failedBuildInBetween != .afterHeaderChange {
+                try await addHeader()
+            }
+            try await tester.fs.writeFileContents(sourcePath) { stream in
+                stream <<<
+                """
+                @import UmbrellaMod;
+
+                void use(void) {
+                    first_fn();
+                    second_fn(1);
+                }
+                """
+            }
+
+            try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                results.checkTask(.matchRuleType("ScanDependencies")) { _ in }
+                // Both the umbrella module and the module its new header imports are precompiled.
+                results.checkTaskExists(.matchRuleType("PrecompileModule"), .matchRuleItemPattern(.contains("OtherMod")))
+                results.checkTaskExists(.matchRuleType("PrecompileModule"), .matchRuleItemPattern(.contains("UmbrellaMod")))
+                results.checkNoDiagnostics()
+            }
+        }
+    }
+
     @Test(.requireSDKs(.host))
     func explicitModulesDriverExpandsToMultipleCC1s() async throws {
         try await withTemporaryDirectory { tmpDirPath in
@@ -1665,7 +1821,11 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
 
             // Clean build
             try await tester.checkBuild(runDestination: .host, persistent: true) { results in
-                results.checkTaskExists(.matchRuleType("ScanDependencies"))
+                try results.checkTask(.matchRuleType("ScanDependencies")) { task in
+                    let payload = try #require((task.payload as? ClangTaskPayload)?.explicitModulesPayload)
+                    let directories = try ClangModuleDependencyGraph.queryDirectories(at: payload.scanningOutputPath, fileSystem: tester.fs)
+                    #expect(directories.isEmpty)
+                }
                 results.checkTaskExists(.matchRuleType("CompileC"))
 
                 results.checkTasks(.matchRuleType("PrecompileModule")) { _ in }

@@ -31,6 +31,75 @@ import SWBTestSupport
 
 @Suite(.requireXcode16())
 fileprivate struct BuildOperationTests: CoreBasedTests {
+    @Test
+    func moduleDirectorySignature() throws {
+        try withTemporaryDirectory { root in
+            let headers = root.join("Headers")
+            let other = root.join("Vendor/Include")
+            let child = other.join("Child")
+            func signature() -> UInt64 {
+                BuildOperation.moduleDirectoryListing(headers, fs: localFS, outputs: []).signature
+            }
+
+            let missing = signature()
+            try localFS.createDirectory(headers)
+            #expect(signature() != missing)
+            try localFS.createDirectory(child, recursive: true)
+            try localFS.symlink(headers.join("Linked"), target: other)
+            try localFS.symlink(headers.join("Alias"), target: other)
+            try localFS.symlink(child.join("Back"), target: other)
+            try localFS.symlink(child.join("Self"), target: child)
+            try localFS.symlink(headers.join("Pending"), target: root.join("Later"))
+            let output = headers.join("Metadata")
+            try localFS.write(output, contents: "one")
+            let generated = headers.join("Generated")
+            try localFS.createDirectory(generated)
+            let composed = headers.join("Caf\u{e9}")
+            let decomposed = headers.join("Cafe\u{301}")
+            try localFS.createDirectory(composed)
+            if !localFS.exists(decomposed) {
+                try localFS.createDirectory(decomposed)
+                for directory in [composed, decomposed] {
+                    let before = signature()
+                    try localFS.write(directory.join("Header.h"), contents: "")
+                    #expect(signature() != before)
+                }
+            }
+            let listing = BuildOperation.moduleDirectoryListing(headers, fs: localFS, outputs: [])
+            #expect(listing.directories.contains(generated))
+            #expect(!listing.directories.contains(other))
+            #expect(!listing.directories.contains(child))
+            #expect(listing.directories.filter { $0.basename == "Child" }.count == 1)
+            #expect(BuildOperation.moduleDirectoryListing(headers, fs: localFS, outputs: [child]).directories.contains(child))
+            #expect(!listing.directories.contains(output))
+            let initial = signature()
+            try localFS.write(output, contents: "two")
+            #expect(signature() == initial)
+            try localFS.write(child.join("New.h"), contents: "")
+            let added = signature()
+            #expect(added != initial)
+            let later = root.join("Later")
+            try localFS.write(later, contents: "")
+            let file = signature()
+            #expect(file != added)
+            try localFS.remove(later)
+            try localFS.createDirectory(later)
+            let linked = signature()
+            #expect(linked != file)
+            try localFS.remove(output)
+            try localFS.createDirectory(output)
+            #expect(signature() != linked)
+
+            // The link goes up to an unvisited parent. Only the route back into Include is a cycle.
+            try localFS.symlink(other.join("All"), target: other.dirname)
+            let extra = other.dirname.join("Extra")
+            try localFS.createDirectory(extra)
+            let parent = signature()
+            try localFS.write(extra.join("Added.h"), contents: "")
+            #expect(signature() != parent)
+        }
+    }
+
     @Test(.requireSDKs(.host), .requireXcode26(),
         arguments: [("clang", "-Onone"), ("swiftc", "-Onone"), ("swiftc", "-Owholemodule")]
     )

@@ -10,7 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-import SWBUtil
+public import SWBUtil
 import SWBLibc
 public import SWBCore
 public import enum SWBLLBuild.BuildValueKind
@@ -21,6 +21,13 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
     public override class var toolIdentifier: String {
         assertionFailure("Subclass responsibility")
         return ""
+    }
+
+    public override func computeInitialSignature() -> ByteString {
+        let md5 = InsecureHashContext()
+        md5.add(bytes: super.computeInitialSignature())
+        md5.add(number: ClangModuleDependencyGraph.dependencyRegistrationVersion)
+        return md5.signature
     }
 
 
@@ -244,11 +251,14 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
         }
 
         if case .executionError(let error) = state {
+            // Planning may already have succeeded, so keep the directory dependencies recorded to make the next build see changes in them.
+            registerKnownDirectoryDependencies(task, dynamicExecutionDelegate: dynamicExecutionDelegate, executionDelegate: executionDelegate, outputDelegate: outputDelegate)
             outputDelegate.error(error.localizedDescription)
             return .failed
         }
 
         if case .failedDependencies = state {
+            registerKnownDirectoryDependencies(task, dynamicExecutionDelegate: dynamicExecutionDelegate, executionDelegate: executionDelegate, outputDelegate: outputDelegate)
             return .cancelled
         }
 
@@ -259,6 +269,8 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
 
         // Report skipped jobs if this is the last task action to run
         let graph = dynamicExecutionDelegate.operationContext.swiftModuleDependencyGraph
+        // Register these before anything below can fail, because llbuild drops a command's recorded dependencies when it reruns.
+        registerKnownDirectoryDependencies(task, dynamicExecutionDelegate: dynamicExecutionDelegate, executionDelegate: executionDelegate, outputDelegate: outputDelegate)
         do {
             let plannedBuild = try graph.queryPlannedBuild(for: driverPayload.uniqueID)
             guard case .requestingDriverJobs(primaryJobsTaskIDs: let primaryJobsTaskIDs, secondaryJobTaskIDs: let secondaryJobTaskIDs, discoveredJobTaskIDs: let discoveredJobTaskIDs, jobTaskIDBase: let jobTaskIDBase) = state else {
@@ -280,7 +292,7 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
                 outputDelegate.emitOutput(ByteString(encodingAsUTF8: "Discovered dependency nodes:\n" + planningDependencies.joined(separator: "\n") + "\n"))
             }
 
-            let dependencyFilteringRootPathString = driverPayload.dependencyFilteringRootPath?.str
+            let dependencyFilteringPrefix = ClangModuleDependencyGraph.dependencyFilteringPrefix(driverPayload.dependencyFilteringRootPath)
 
             if driverPayload.verifyScannerDependencies {
                 if case .makefileIgnoringSubsequentOutputs(let makefilePath) = task.dependencyData {
@@ -291,8 +303,8 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
                         .subtracting(scannerInputs)
                         .subtracting(explicitInputs)
                         .filter { missedInput in
-                            guard let dependencyFilteringRootPathString else { return true }
-                            return !missedInput.hasPrefix(dependencyFilteringRootPathString)
+                            guard let dependencyFilteringPrefix else { return true }
+                            return !missedInput.hasPrefix(dependencyFilteringPrefix)
                         }
                     for missedInput in inputsMissedByScanner.sorted() {
                         outputDelegate.emitError("Dependency scanner failed to report input '\(missedInput)' present in '\(makefilePath.str)'")
@@ -301,15 +313,16 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
             }
 
             for dep in planningDependencies {
-                if let dependencyFilteringRootPathString {
+                if let dependencyFilteringPrefix {
                     // We intentionally do a prefix check instead of an ancestor check here, for performance reasons. The filtering path (SDK path) and paths returned by the compiler are guaranteed to be normalized, which makes this safe.
-                    if !dep.hasPrefix(dependencyFilteringRootPathString) {
+                    if !dep.hasPrefix(dependencyFilteringPrefix) {
                         dynamicExecutionDelegate.discoveredDependencyNode(ExecutionNode(identifier: dep))
                     }
                 } else {
                     dynamicExecutionDelegate.discoveredDependencyNode(ExecutionNode(identifier: dep))
                 }
             }
+
         } catch {
             outputDelegate.error(error)
             return .failed
@@ -354,6 +367,37 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
         }
     }
 
+    package static func previousDirectories(for payload: SwiftDriverPayload, fs: any FSProxy) -> [Path]? {
+        guard payload.explicitModulesEnabled else { return [] }
+        guard let previous = try? fs.read(payload.directoryDependenciesPath) else { return nil }
+        return previous.asString.split(separator: "\n").map { Path(String($0)) }
+    }
+
+    /// Registers directory-listing dependencies (e.g. umbrella/framework module header directories) so that adding or removing a file in one of these directories reruns the planning.
+    ///
+    /// If planning failed before it produced a dependency graph, registers the directories the last successful planning found instead, because llbuild drops this command's recorded dependencies when it reruns.
+    private func registerKnownDirectoryDependencies(_ task: any ExecutableTask, dynamicExecutionDelegate: any DynamicTaskExecutionDelegate, executionDelegate: any TaskExecutionDelegate, outputDelegate: any TaskOutputDelegate) {
+        guard let driverPayload = (task.payload as? SwiftTaskPayload)?.driverPayload, driverPayload.explicitModulesEnabled else {
+            return
+        }
+        let fs = executionDelegate.fs
+        let recordPath = driverPayload.directoryDependenciesPath
+        let directoryDependencies: [Path]
+        if let directories = try? dynamicExecutionDelegate.operationContext.swiftModuleDependencyGraph.queryPlanningDirectoryDependencies(for: driverPayload.uniqueID) {
+            directoryDependencies = ClangModuleDependencyGraph.trackableDirectoryDependencies(directories.map(Path.init), filteringRootPath: driverPayload.dependencyFilteringRootPath)
+            // Failing to record them only loses this fallback.
+            try? fs.createDirectory(recordPath.dirname, recursive: true)
+            _ = try? fs.writeIfChanged(recordPath, contents: ByteString(encodingAsUTF8: directoryDependencies.map(\.str).joined(separator: "\n")))
+        } else {
+            directoryDependencies = Self.previousDirectories(for: driverPayload, fs: fs) ?? []
+        }
+        if executionDelegate.userPreferences.enableDebugActivityLogs && !directoryDependencies.isEmpty {
+            outputDelegate.emitOutput(ByteString(encodingAsUTF8: "Discovered directory dependency nodes:\n" + directoryDependencies.map(\.str).joined(separator: "\n") + "\n"))
+        }
+        for directory in directoryDependencies {
+            dynamicExecutionDelegate.discoveredDependencyModuleDirectory(directory)
+        }
+    }
 
     open func primaryJobs(for plannedBuild: LibSwiftDriver.PlannedBuild, driverPayload: SwiftDriverPayload) -> ArraySlice<LibSwiftDriver.PlannedBuild.PlannedSwiftDriverJob> {
         assertionFailure("Subclass responsibility")

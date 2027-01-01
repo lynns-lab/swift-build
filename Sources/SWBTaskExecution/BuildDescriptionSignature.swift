@@ -64,6 +64,8 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
     let xcodeVersionString: String
     let xcodeProductBuildVersionString: String
     let buildServiceModTime: Date
+    /// A cached manifest also carries the preflight setting and serialized action signatures.
+    let directoryDependencyRegistrationVersion: Int
 
     /// A stat-based signature of the on-disk metadata files of all installed SDKs.
     ///
@@ -113,6 +115,7 @@ package struct BuildDescriptionSignatureComponents: Codable, Hashable, Sendable 
         xcodeVersionString = request.workspaceContext.core.xcodeVersionString
         xcodeProductBuildVersionString = request.workspaceContext.core.xcodeProductBuildVersionString
         buildServiceModTime = request.workspaceContext.core.buildServiceModTime
+        directoryDependencyRegistrationVersion = ClangModuleDependencyGraph.dependencyRegistrationVersion
 
         // Hash the SDK metadata files directly, so in-place SDK edits — including version bumps and SDKs updated
         // independently of Xcode — force a fresh build description instead of reusing a stale one from disk.

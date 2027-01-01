@@ -27,6 +27,187 @@ import Foundation
 
 @Suite
 fileprivate struct SwiftDriverTests: CoreBasedTests {
+    enum FailedBuildInBetween: CaseIterable {
+        case none
+        case compilation
+        case planning
+        case planningAfterHeaderChange
+    }
+
+    /// Verifies that a header added to a clang umbrella directory is seen by the Swift driver's explicit module planning, when the planning reruns because a Swift source file changed in the same build.
+    ///
+    /// The scanner reuses clang's scanning PCMs from the module cache, which persists across builds. It only knows an umbrella directory changed if the build system reports it, and llbuild only learns that before the planning runs if the planning task asks for its directory dependencies to be checked first. Without both, the planning reuses the stale PCM, misses the module the new header imports, and the build fails.
+    ///
+    /// A change before a failed scan must still invalidate the cached module on retry. Changes after a failure need the last successful scan's directory list.
+    @Test(.requireSDKs(.host), .requireSwiftScannerDirectoryDependencies, .requireDependencyScannerDirectoryDependencies, .requireDependencyScannerInvalidatedPaths, .requireLLBuild(apiVersion: 21), arguments: FailedBuildInBetween.allCases)
+    func explicitModulesUmbrellaDirectoryDependency(failedBuildInBetween: FailedBuildInBetween) async throws {
+        try await withTemporaryDirectory { tmpDirPath async throws -> Void in
+            let umbrellaDir = tmpDirPath.join("Test/aProject/UmbrellaHeaders")
+            let otherDir = tmpDirPath.join("Test/aProject/OtherHeaders")
+            let testWorkspace = try await TestWorkspace(
+                "Test",
+                sourceRoot: tmpDirPath.join("Test"),
+                projects: [
+                    TestProject(
+                        "aProject",
+                        groupTree: TestGroup(
+                            "Sources",
+                            path: "Sources",
+                            children: [
+                                TestFile("file.swift"),
+                            ]),
+                        buildConfigurations: [
+                            TestBuildConfiguration(
+                                "Debug",
+                                buildSettings: [
+                                    "PRODUCT_NAME": "$(TARGET_NAME)",
+                                    "SWIFT_VERSION": swiftVersion,
+                                    "BUILD_VARIANTS": "normal",
+                                    "SWIFT_USE_INTEGRATED_DRIVER": "YES",
+                                    "SWIFT_ENABLE_EXPLICIT_MODULES": "YES",
+                                    "OTHER_SWIFT_FLAGS": "$(inherited) -Xcc -I\(umbrellaDir.strWithPosixSlashes) -Xcc -I\(otherDir.strWithPosixSlashes)",
+                                ])
+                        ],
+                        targets: [
+                            TestStandardTarget(
+                                "TargetA",
+                                type: .staticLibrary,
+                                buildPhases: [
+                                    TestSourcesBuildPhase([
+                                        "file.swift",
+                                    ]),
+                                ]),
+                        ])
+                ])
+
+            let tester = try await BuildOperationTester(getCore(), testWorkspace, simulated: false)
+            let sourcePath = testWorkspace.sourceRoot.join("aProject/Sources/file.swift")
+
+            // A module only the new header depends on. If the planning misses the new header, it misses this module too.
+            try await tester.fs.writeFileContents(otherDir.join("module.modulemap")) { stream in
+                stream <<<
+                """
+                module OtherMod {
+                    header "Other.h"
+                    export *
+                }
+                """
+            }
+            try await tester.fs.writeFileContents(otherDir.join("Other.h")) { stream in
+                stream <<<
+                """
+                typedef int OtherInt;
+                """
+            }
+
+            // An umbrella-directory module: every header in `UmbrellaHeaders` is part of `UmbrellaMod`.
+            try await tester.fs.writeFileContents(umbrellaDir.join("module.modulemap")) { stream in
+                stream <<<
+                """
+                module UmbrellaMod {
+                    umbrella "."
+                    export *
+                }
+                """
+            }
+            try await tester.fs.writeFileContents(umbrellaDir.join("First.h")) { stream in
+                stream <<<
+                """
+                void first_fn(void);
+                """
+            }
+
+            try await tester.fs.writeFileContents(sourcePath) { stream in
+                stream <<<
+                """
+                import UmbrellaMod
+
+                public func use() {
+                    first_fn()
+                }
+                """
+            }
+
+            try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                results.checkNoDiagnostics()
+            }
+
+            // The scanning PCM is only invalidated if it was built before the next build's scanner starts, and the comparison is in whole seconds.
+            try await _Concurrency.Task.sleep(for: .seconds(2))
+
+            func addHeader() async throws {
+                try await tester.fs.writeFileContents(umbrellaDir.join("Second.h")) { stream in
+                    stream <<<
+                    """
+                    #include <Other.h>
+                    void second_fn(OtherInt);
+                    """
+                }
+            }
+
+            if failedBuildInBetween == .planningAfterHeaderChange {
+                try await addHeader()
+            }
+
+            switch failedBuildInBetween {
+            case .none:
+                break
+            case .compilation:
+                try await tester.fs.writeFileContents(sourcePath) { stream in
+                    stream <<<
+                    """
+                    import UmbrellaMod
+
+                    public func use() {
+                        first_fn()
+                        missing_fn()
+                    }
+                    """
+                }
+
+                try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                    results.checkError(.contains("cannot find 'missing_fn' in scope"))
+                    results.checkError(.prefix("Command SwiftCompile failed."), failIfNotFound: false)
+                }
+            case .planning, .planningAfterHeaderChange:
+                // The scanner can't find this module, so the planning fails before it produces a dependency graph.
+                try await tester.fs.writeFileContents(sourcePath) { stream in
+                    stream <<<
+                    """
+                    import MissingModule
+
+                    public func use() {}
+                    """
+                }
+
+                try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                    results.checkError(.contains("MissingModule"))
+                }
+            }
+
+            if failedBuildInBetween != .planningAfterHeaderChange {
+                try await addHeader()
+            }
+            try await tester.fs.writeFileContents(sourcePath) { stream in
+                stream <<<
+                """
+                import UmbrellaMod
+
+                public func use() {
+                    first_fn()
+                    second_fn(1)
+                }
+                """
+            }
+
+            try await tester.checkBuild(runDestination: .host, persistent: true) { results in
+                results.checkNoDiagnostics()
+                // The module only the new header imports was planned, so the planning saw the new header.
+                results.checkTaskExists(.matchRuleType("SwiftExplicitDependencyGeneratePcm"), .matchRuleItemPattern(.contains("OtherMod")))
+            }
+        }
+    }
+
     @Test(.requireSDKs(.host))
     func swiftDriverPlanning() async throws {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in
@@ -2697,6 +2878,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                                     "ARCHS": "arm64e",
 
                                     "SWIFT_USE_INTEGRATED_DRIVER": "YES",
+                                    "SWIFT_ENABLE_EXPLICIT_MODULES": "YES",
                                 ])
                         ],
                         targets: [
@@ -2708,6 +2890,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                                         "file1.swift",
                                         "file2.swift",
                                     ]),
+                                    TestShellScriptBuildPhase(name: "Metadata", originalObjectID: "Metadata", contents: #"touch "$SCRIPT_OUTPUT_FILE_0""#, inputs: ["$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"], outputs: ["$(SRCROOT)/Headers/metadata.txt"]),
                                 ]),
                             TestStandardTarget(
                                 "TargetB",
@@ -2725,6 +2908,9 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
             let parameters = BuildParameters(configuration: "Debug")
             let buildRequest = BuildRequest(parameters: parameters, buildTargets: tester.workspace.projects[0].targets.map({ BuildRequest.BuildTargetInfo(parameters: parameters, target: $0) }), continueBuildingAfterErrors: true, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
             let SRCROOT = testWorkspace.sourceRoot.join("aProject")
+
+            let headers = SRCROOT.join("Headers")
+            try tester.fs.createDirectory(headers, recursive: true)
 
             // Create the source files.
             try await tester.fs.writeFileContents(SRCROOT.join("Sources/file1.swift")) { file in
@@ -2758,8 +2944,13 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
             }
 
             // Initial build
-            try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
+            let recordPath = try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
                 results.checkNoErrors()
+                return try results.checkTask(.matchRuleType("SwiftDriver"), .matchTargetName("TargetA")) { task in
+                    let driver = try #require((task.payload as? SwiftTaskPayload)?.driverPayload)
+                    #expect(driver.explicitModulesEnabled)
+                    return driver.directoryDependenciesPath
+                }
             }
 
             // null build
@@ -2768,6 +2959,33 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
 
             // another null build
             try await tester.checkNullBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true)
+
+            // A failed scan restores the last directory list. Its files include an unrelated post-link output.
+            try tester.fs.write(recordPath, contents: ByteString(encodingAsUTF8: headers.str))
+            let source = SRCROOT.join("Sources/file1.swift")
+            let original = try tester.fs.read(source)
+            try tester.fs.write(source, contents: "import MissingModule")
+            try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
+                results.checkError(.contains("MissingModule"))
+            }
+            try tester.fs.write(source, contents: original)
+            try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
+                results.checkNoErrors()
+            }
+
+            // Implicit builds must ignore the last explicit scan's directory list.
+            try tester.fs.write(recordPath, contents: ByteString(encodingAsUTF8: headers.str))
+            let implicit = BuildParameters(configuration: "Debug", overrides: ["SWIFT_ENABLE_EXPLICIT_MODULES": "NO"])
+            try await tester.checkBuild(parameters: implicit, runDestination: .macOS, persistent: true) { results in
+                results.checkNoErrors()
+                try results.checkTask(.matchRuleType("SwiftDriver"), .matchTargetName("TargetA")) { task in
+                    let driver = try #require((task.payload as? SwiftTaskPayload)?.driverPayload)
+                    #expect(!driver.explicitModulesEnabled)
+                    #expect(driver.directoryDependenciesPath == recordPath)
+                }
+            }
+            try tester.fs.write(headers.join("Added.h"), contents: "")
+            try await tester.checkNullBuild(parameters: implicit, runDestination: .macOS, persistent: true)
         }
     }
 

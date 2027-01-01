@@ -447,6 +447,27 @@ extension Trait where Self == Testing.ConditionTrait {
         }
     }
 
+    package static var requireDependencyScannerInvalidatedPaths: Self {
+        enabled("clang is too old to accept invalidated paths from the build system") {
+            let libclang = try #require(try await ConditionTraitContext.shared.libclang)
+            return libclang.supportsInvalidatedPaths
+        }
+    }
+
+    /// The Swift scanner (`lib_InternalSwiftScan`) is a separate library from libclang and can lag behind it in a toolchain.
+    package static var requireSwiftScannerDirectoryDependencies: Self {
+        enabled("Swift scanner is too old to report directory dependencies or accept invalidated paths") {
+            let swiftCompilerPath = try await ConditionTraitContext.shared.swiftCompilerPath
+            guard let path = try? SwiftModuleDependencyGraph.swiftScanLibraryPath(compilerPath: swiftCompilerPath, environment: ProcessInfo.processInfo.environment),
+                  let handle = try? Library.open(path) else {
+                return false
+            }
+            return ["swiftscan_clang_detail_get_directory_deps", "swiftscan_scanner_add_invalidated_paths"].allSatisfy {
+                (Library.lookup(handle, $0) as (@convention(c) () -> Void)?) != nil
+            }
+        }
+    }
+
     package static var requireModuleCachePruning: Self {
         enabled {
             let libclang = try #require(try await ConditionTraitContext.shared.libclang)

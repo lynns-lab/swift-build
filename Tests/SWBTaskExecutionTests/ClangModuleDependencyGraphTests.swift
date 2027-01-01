@@ -28,12 +28,15 @@ fileprivate struct ClangModuleDependencyGraphTests {
 
     @Test
     func directoryDependenciesUnderFilteringRootAreDropped() {
-        #expect(ClangModuleDependencyGraph.trackableDirectoryDependencies([inSDK, outsideSDK], filteringRootPath: sdk) == [outsideSDK])
+        #expect(ClangModuleDependencyGraph.dependencyFilteringPrefix(sdk) == sdk.str + Path.pathSeparatorString)
+        let sibling = Path.root.join("sdk-headers")
+        #expect(ClangModuleDependencyGraph.trackableDirectoryDependencies([sdk, inSDK, sibling, outsideSDK], filteringRootPath: sdk) == [sibling, outsideSDK])
     }
 
     /// The fallback system SDK on Linux and other generic Unix platforms is rooted at `/`. Filtering by that prefix would drop every directory, so umbrella and framework directory changes would never invalidate a module.
     @Test
     func directoryDependenciesWithRootFilteringRootAreKept() {
+        #expect(ClangModuleDependencyGraph.dependencyFilteringPrefix(.root) == nil)
         #expect(ClangModuleDependencyGraph.trackableDirectoryDependencies([inSDK, outsideSDK], filteringRootPath: .root) == [inSDK, outsideSDK])
     }
 }

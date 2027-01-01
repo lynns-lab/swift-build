@@ -13,6 +13,7 @@
 import Foundation
 import Synchronization
 package import SWBCore
+import let SWBLLBuild.llbuildSupportsCheckingDirectoryDependenciesBeforeRunning
 package import SWBUtil
 
 /// Data structure that collects and records file and module dependencies for translation units.
@@ -25,6 +26,11 @@ package final class ClangModuleDependencyGraph {
         self.core = core
         self.definingTargetsByModuleName = definingTargetsByModuleName
     }
+
+    /// Bump when the dependencies registered with llbuild change. Scans, planning and module
+    /// precompiles must all run once to replace the dependencies in an existing build database.
+    /// Only llbuild with directory preflight support stores the per-scan markers.
+    package static let dependencyRegistrationVersion = llbuildSupportsCheckingDirectoryDependenciesBeforeRunning ? 4 : 3
 
     /// Represents the file and module dependencies for a single translation unit or module.
     package struct DependencyInfo: Serializable, Hashable, Sendable {
@@ -223,6 +229,28 @@ package final class ClangModuleDependencyGraph {
     private let registryQueue = SWBQueue(label: "ClangModuleDependencyGraph", attributes: .concurrent, autoreleaseFrequency: .workItem)
     private var scannerRegistry: [LibclangRegistryKey: LibclangWithScanner] = [:]
 
+    /// Directories whose listing changed since the previous build, as reported by llbuild.
+    ///
+    /// The scanner reuses scanning PCMs from the module cache, which persists across builds. It only treats a PCM as out of date because of a directory dependency if the directory was reported to it, so these are passed to every scanner, including ones created after a directory is reported.
+    private let invalidatedPaths = InvalidatedPathSet()
+
+    /// Reports that the listing of `directory` changed since the previous build, so scanning PCMs depending on it are rebuilt.
+    ///
+    /// The scanner records only the top directory of a tree, so `directory` and all of its ancestors are reported. This must be called before the affected modules are scanned.
+    ///
+    /// Call this from one thread at a time, which today is llbuild's engine thread. Claiming the new paths and delivering them to the scanners are separate steps, so a concurrent caller whose paths were already claimed could return before the first caller has delivered them. It blocks until any scanner being created has finished.
+    package func addInvalidatedDirectory(_ directory: Path) {
+        let newPaths = invalidatedPaths.insert(directory: directory)
+        guard !newPaths.isEmpty else {
+            return
+        }
+        registryQueue.blocking_sync {
+            for libclangWithScanner in scannerRegistry.values {
+                libclangWithScanner.scanner.addInvalidatedPaths(newPaths)
+            }
+        }
+    }
+
     package func waitForCompletion() async {
         await registryQueue.sync(flags: .barrier) { }
     }
@@ -280,7 +308,9 @@ package final class ClangModuleDependencyGraph {
                             }
                             return try (ClangCASDatabases(options: casOpts), casOptsForInvocations)
                         }
-                        return try LibclangWithScanner(libclang: newLibclang, casDBs: casSettings?.0, casOptsForInvocations: casSettings?.1)
+                        let libclangWithScanner = try LibclangWithScanner(libclang: newLibclang, casDBs: casSettings?.0, casOptsForInvocations: casSettings?.1)
+                        libclangWithScanner.scanner.addInvalidatedPaths(self.invalidatedPaths.allPaths)
+                        return libclangWithScanner
                     } catch DependencyScanner.Error.featureUnsupported {
                         throw StubError.error("libclang at '\(path)' does not have up-to-date dependency scanner")
                     } catch ClangCASDatabases.Error.featureUnsupported {
@@ -319,12 +349,17 @@ package final class ClangModuleDependencyGraph {
         }
     }
 
-    /// Returns the directory dependencies which should be registered with llbuild, dropping those under `filteringRootPath` (typically the SDK path).
-    ///
-    /// A root of `/` is ignored. The fallback system SDK on Linux and other generic Unix platforms is rooted there, and treating it as a prefix would drop every directory.
+    /// File and directory dependencies use the same SDK boundary. The fallback SDK on
+    /// generic Unix systems is rooted at /, where filtering would discard every dependency.
+    package static func dependencyFilteringPrefix(_ sdk: Path?) -> String? {
+        guard let sdk, !sdk.isRoot else { return nil }
+        return sdk.withoutTrailingSlash().str + Path.pathSeparatorString
+    }
+
     package static func trackableDirectoryDependencies(_ directories: [Path], filteringRootPath: Path?) -> [Path] {
-        guard let filteringRootPath, !filteringRootPath.isRoot else { return directories }
-        return directories.filter { !$0.str.hasPrefix(filteringRootPath.str) }
+        guard let filteringRootPath, let prefix = dependencyFilteringPrefix(filteringRootPath) else { return directories }
+        let root = filteringRootPath.withoutTrailingSlash()
+        return directories.filter { $0 != root && !$0.str.hasPrefix(prefix) }
     }
 
     /// Scans the file and module dependencies using the given libclang.dylib
@@ -526,7 +561,9 @@ package final class ClangModuleDependencyGraph {
             scanningCommandLine: scanningCommandLine,
             transitiveIncludeTreeIDs: includeTrees.withLock { $0 },
             transitiveCompileCommandCacheKeys: cacheKeys.withLock { $0 },
-            usesSerializedDiagnostics: usesSerializedDiagnostics)
+            usesSerializedDiagnostics: usesSerializedDiagnostics,
+            // Recorded so a later failed scan, which can't discover directories, can still register the ones this scan found.
+            directoryDependencies: directoryPaths.withLock { Array(Set($0)).sorted() })
         try recordedDependencyInfoRegistry.getOrInsert(scanningOutputPath, isValid: { _ in true }) {
             try register(path: scanningOutputPath, dependencyInfo: dependencyInfo, fileSystem: fileSystem)
         }
@@ -548,6 +585,17 @@ package final class ClangModuleDependencyGraph {
             let timestampDescription = (try? fs.getFileTimestamp(path)).map(String.init) ?? "<unknown>"
             throw StubError.error("Failed to query serialized dependencies at '\(path.str)' with timestamp \(timestampDescription); \(error)")
         }
+    }
+
+    /// Retries run on llbuild's engine thread. Read through the directory list without decoding
+    /// the compiler invocations and cache keys that follow it in the scan record.
+    package static func queryDirectories(at path: Path, fileSystem fs: any FSProxy) throws -> [Path] {
+        let deserializer = MsgPackDeserializer(try fs.read(path))
+        try deserializer.beginAggregate(11)
+        _ = try deserializer.deserialize() as [String]
+        _ = try deserializer.deserialize() as DependencyInfo.Kind
+        _ = try deserializer.deserialize() as [Path]
+        return try deserializer.deserialize()
     }
 
     package func queryIncludeTreeIDs(at path: Path, fileSystem fs: any FSProxy) throws -> [String] {
