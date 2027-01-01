@@ -2543,7 +2543,7 @@ import SWBTestSupport
         #expect(!core.platformRegistry.platforms.isEmpty)
         for developmentTeam in ["ABCDWXYZ", ""] {
             for platform in core.platformRegistry.platforms {
-                if ["android", "freebsd", "linux", "none", "qnx", "windows"].contains(platform.name) {
+                if ["android", "freebsd", "linux", "none", "none-macho", "qnx", "windows"].contains(platform.name) {
                     continue
                 }
                 for sdk in platform.sdks {
@@ -5715,6 +5715,15 @@ import SWBTestSupport
             #expect(Set(scope.evaluate(BuiltinMacros.ARCHS)) == Set([arch]))
             try #require(scope.evaluate(try scope.namespace.declareStringMacro(arch)) == "YES")
             try #require(scope.evaluate(try scope.namespace.declareStringMacro("i386")) == "")
+        }
+    }
+
+    @Test(.requireSDKs(.iOS), .requirePlatform("none"), .requirePlatform("none-macho"), arguments: ["none", "none-macho"])
+    func bareMetalSDKWithUnrelatedRunDestination(sdk: String) async throws {
+        try await testActiveRunDestination(.commandLineTool, extraBuildSettings: ["SDKROOT": sdk, "ARCHS": "armv7em"], runDestination: .iOS) { _, settings, scope in
+            #expect(settings.errors == [])
+            #expect(scope.evaluate(BuiltinMacros.PLATFORM_NAME) == sdk)
+            #expect(scope.evaluate(BuiltinMacros.SUPPORTED_PLATFORMS) == [sdk])
         }
     }
 
