@@ -720,13 +720,19 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
         }
     }
 
+    enum ScanFailure: CaseIterable {
+        case none
+        case beforeHeaderChange
+        case afterHeaderChange
+    }
+
     /// Verifies that a header added to an umbrella directory is seen by a scan which reruns because its source file changed in the same build.
     ///
     /// The scanner reuses scanning PCMs from the module cache, which persists across builds. It only knows an umbrella directory changed if the build system reports it, and llbuild only learns that before the scan runs if the scan task asks for its directory dependencies to be checked first. Without both, the scan reuses the stale PCM, the scan misses the module the new header imports, and the umbrella module can't be built.
     ///
-    /// When `failedBuildInBetween` is set, a build whose scan fails runs between the two. llbuild drops a command's recorded dependencies when it reruns, so the failed build has to keep the directory recorded for the build after it to notice the new header.
-    @Test(.requireSDKs(.host), .requireDependencyScannerDirectoryDependencies, .requireDependencyScannerInvalidatedPaths, .requireLLBuild(apiVersion: 21), arguments: [false, true])
-    func explicitModulesUmbrellaDirectoryDependencyWithSourceChange(failedBuildInBetween: Bool) async throws {
+    /// A failed scan can occur before or after the header changes. The next successful scan must see the new header in both cases.
+    @Test(.requireSDKs(.host), .requireDependencyScannerDirectoryDependencies, .requireDependencyScannerInvalidatedPaths, .requireLLBuild(apiVersion: 21), arguments: ScanFailure.allCases)
+    func explicitModulesUmbrellaDirectoryDependencyWithSourceChange(failedBuildInBetween: ScanFailure) async throws {
         try await withTemporaryDirectory { tmpDirPath in
             let testWorkspace = TestWorkspace(
                 "Test",
@@ -817,11 +823,24 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
             // The scanning PCM is only invalidated if it was built before the next build's scanner starts, and the comparison is in whole seconds.
             try await _Concurrency.Task.sleep(for: .seconds(2))
 
-            if failedBuildInBetween {
+            func addHeader() async throws {
+                try await tester.fs.writeFileContents(umbrellaDir.join("Second.h")) { stream in
+                    stream <<<
+                    """
+                    @import OtherMod;
+                    void second_fn(OtherInt);
+                    """
+                }
+            }
+
+            if failedBuildInBetween == .afterHeaderChange {
+                try await addHeader()
+            }
+
+            if failedBuildInBetween != .none {
                 try await tester.fs.writeFileContents(sourcePath) { stream in
                     stream <<<
                     """
-                    @import UmbrellaMod;
                     @import MissingModule;
                     """
                 }
@@ -832,15 +851,9 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
                 }
             }
 
-            // Add a header and use it from a changed source file, so the scan reruns because of the source change and not only because of the directory.
-            try await tester.fs.writeFileContents(umbrellaDir.join("Second.h")) { stream in
-                stream <<<
-                """
-                @import OtherMod;
-                void second_fn(OtherInt);
-                """
+            if failedBuildInBetween != .afterHeaderChange {
+                try await addHeader()
             }
-
             try await tester.fs.writeFileContents(sourcePath) { stream in
                 stream <<<
                 """
@@ -1808,7 +1821,11 @@ fileprivate struct ClangExplicitModulesTests: CoreBasedTests {
 
             // Clean build
             try await tester.checkBuild(runDestination: .host, persistent: true) { results in
-                results.checkTaskExists(.matchRuleType("ScanDependencies"))
+                try results.checkTask(.matchRuleType("ScanDependencies")) { task in
+                    let payload = try #require((task.payload as? ClangTaskPayload)?.explicitModulesPayload)
+                    let directories = try ClangModuleDependencyGraph.queryDirectories(at: payload.scanningOutputPath, fileSystem: tester.fs)
+                    #expect(directories.isEmpty)
+                }
                 results.checkTaskExists(.matchRuleType("CompileC"))
 
                 results.checkTasks(.matchRuleType("PrecompileModule")) { _ in }

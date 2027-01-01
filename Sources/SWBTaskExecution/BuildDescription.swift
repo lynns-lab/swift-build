@@ -142,7 +142,7 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
     package let taskStore: FrozenTaskStore
 
     /// The set of all (non-virtual) paths produced by tasks in the build description.
-    private let allOutputPaths: Set<Path>
+    package let allOutputPaths: Set<Path>
 
     private let rootPathsPerTarget: [ConfiguredTarget: [Path]]
     private let moduleCachePathsPerTarget: [ConfiguredTarget: [Path]]

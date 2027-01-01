@@ -23,13 +23,10 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
         return ""
     }
 
-    /// Bump when the set of dependencies this action registers changes, so existing commands rerun once and record them.
-    private static let dependencyRegistrationVersion = 2
-
     public override func computeInitialSignature() -> ByteString {
         let md5 = InsecureHashContext()
         md5.add(bytes: super.computeInitialSignature())
-        md5.add(number: Self.dependencyRegistrationVersion)
+        md5.add(number: ClangModuleDependencyGraph.dependencyRegistrationVersion)
         return md5.signature
     }
 
@@ -295,7 +292,7 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
                 outputDelegate.emitOutput(ByteString(encodingAsUTF8: "Discovered dependency nodes:\n" + planningDependencies.joined(separator: "\n") + "\n"))
             }
 
-            let dependencyFilteringRootPathString = driverPayload.dependencyFilteringRootPath?.str
+            let dependencyFilteringPrefix = ClangModuleDependencyGraph.dependencyFilteringPrefix(driverPayload.dependencyFilteringRootPath)
 
             if driverPayload.verifyScannerDependencies {
                 if case .makefileIgnoringSubsequentOutputs(let makefilePath) = task.dependencyData {
@@ -306,8 +303,8 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
                         .subtracting(scannerInputs)
                         .subtracting(explicitInputs)
                         .filter { missedInput in
-                            guard let dependencyFilteringRootPathString else { return true }
-                            return !missedInput.hasPrefix(dependencyFilteringRootPathString)
+                            guard let dependencyFilteringPrefix else { return true }
+                            return !missedInput.hasPrefix(dependencyFilteringPrefix)
                         }
                     for missedInput in inputsMissedByScanner.sorted() {
                         outputDelegate.emitError("Dependency scanner failed to report input '\(missedInput)' present in '\(makefilePath.str)'")
@@ -316,9 +313,9 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
             }
 
             for dep in planningDependencies {
-                if let dependencyFilteringRootPathString {
+                if let dependencyFilteringPrefix {
                     // We intentionally do a prefix check instead of an ancestor check here, for performance reasons. The filtering path (SDK path) and paths returned by the compiler are guaranteed to be normalized, which makes this safe.
-                    if !dep.hasPrefix(dependencyFilteringRootPathString) {
+                    if !dep.hasPrefix(dependencyFilteringPrefix) {
                         dynamicExecutionDelegate.discoveredDependencyNode(ExecutionNode(identifier: dep))
                     }
                 } else {
@@ -370,6 +367,12 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
         }
     }
 
+    package static func previousDirectories(for payload: SwiftDriverPayload, fs: any FSProxy) -> [Path]? {
+        guard payload.explicitModulesEnabled else { return [] }
+        guard let previous = try? fs.read(payload.directoryDependenciesPath) else { return nil }
+        return previous.asString.split(separator: "\n").map { Path(String($0)) }
+    }
+
     /// Registers directory-listing dependencies (e.g. umbrella/framework module header directories) so that adding or removing a file in one of these directories reruns the planning.
     ///
     /// If planning failed before it produced a dependency graph, registers the directories the last successful planning found instead, because llbuild drops this command's recorded dependencies when it reruns.
@@ -385,16 +388,14 @@ open class SwiftDriverJobSchedulingTaskAction: TaskAction {
             // Failing to record them only loses this fallback.
             try? fs.createDirectory(recordPath.dirname, recursive: true)
             _ = try? fs.writeIfChanged(recordPath, contents: ByteString(encodingAsUTF8: directoryDependencies.map(\.str).joined(separator: "\n")))
-        } else if let previous = try? fs.read(recordPath) {
-            directoryDependencies = previous.asString.split(separator: "\n").map { Path(String($0)) }
         } else {
-            return
+            directoryDependencies = Self.previousDirectories(for: driverPayload, fs: fs) ?? []
         }
         if executionDelegate.userPreferences.enableDebugActivityLogs && !directoryDependencies.isEmpty {
             outputDelegate.emitOutput(ByteString(encodingAsUTF8: "Discovered directory dependency nodes:\n" + directoryDependencies.map(\.str).joined(separator: "\n") + "\n"))
         }
         for directory in directoryDependencies {
-            dynamicExecutionDelegate.discoveredDependencyDirectoryTree(directory)
+            dynamicExecutionDelegate.discoveredDependencyModuleDirectory(directory)
         }
     }
 

@@ -26,6 +26,10 @@ package final class ClangModuleDependencyGraph {
         self.definingTargetsByModuleName = definingTargetsByModuleName
     }
 
+    /// Bump when the dependencies registered with llbuild change. Scans, planning and module
+    /// precompiles must all run once to replace the dependencies in an existing build database.
+    package static let dependencyRegistrationVersion = 3
+
     /// Represents the file and module dependencies for a single translation unit or module.
     package struct DependencyInfo: Serializable, Hashable, Sendable {
         /// Bump when the `DependencyInfo` serialized layout changes.
@@ -343,12 +347,17 @@ package final class ClangModuleDependencyGraph {
         }
     }
 
-    /// Returns the directory dependencies which should be registered with llbuild, dropping those under `filteringRootPath` (typically the SDK path).
-    ///
-    /// A root of `/` is ignored. The fallback system SDK on Linux and other generic Unix platforms is rooted there, and treating it as a prefix would drop every directory.
+    /// File and directory dependencies use the same SDK boundary. The fallback SDK on
+    /// generic Unix systems is rooted at /, where filtering would discard every dependency.
+    package static func dependencyFilteringPrefix(_ sdk: Path?) -> String? {
+        guard let sdk, !sdk.isRoot else { return nil }
+        return sdk.withoutTrailingSlash().str + Path.pathSeparatorString
+    }
+
     package static func trackableDirectoryDependencies(_ directories: [Path], filteringRootPath: Path?) -> [Path] {
-        guard let filteringRootPath, !filteringRootPath.isRoot else { return directories }
-        return directories.filter { !$0.str.hasPrefix(filteringRootPath.str) }
+        guard let filteringRootPath, let prefix = dependencyFilteringPrefix(filteringRootPath) else { return directories }
+        let root = filteringRootPath.withoutTrailingSlash()
+        return directories.filter { $0 != root && !$0.str.hasPrefix(prefix) }
     }
 
     /// Scans the file and module dependencies using the given libclang.dylib
@@ -574,6 +583,17 @@ package final class ClangModuleDependencyGraph {
             let timestampDescription = (try? fs.getFileTimestamp(path)).map(String.init) ?? "<unknown>"
             throw StubError.error("Failed to query serialized dependencies at '\(path.str)' with timestamp \(timestampDescription); \(error)")
         }
+    }
+
+    /// Retries run on llbuild's engine thread. Read through the directory list without decoding
+    /// the compiler invocations and cache keys that follow it in the scan record.
+    package static func queryDirectories(at path: Path, fileSystem fs: any FSProxy) throws -> [Path] {
+        let deserializer = MsgPackDeserializer(try fs.read(path))
+        try deserializer.beginAggregate(11)
+        _ = try deserializer.deserialize() as [String]
+        _ = try deserializer.deserialize() as DependencyInfo.Kind
+        _ = try deserializer.deserialize() as [Path]
+        return try deserializer.deserialize()
     }
 
     package func queryIncludeTreeIDs(at path: Path, fileSystem fs: any FSProxy) throws -> [String] {

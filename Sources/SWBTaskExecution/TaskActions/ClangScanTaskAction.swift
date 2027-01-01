@@ -25,6 +25,7 @@ public final class ClangScanTaskAction: TaskAction, BuildValueValidatingTaskActi
         let md5 = InsecureHashContext()
         md5.add(bytes: super.computeInitialSignature())
         md5.add(number: ClangModuleDependencyGraph.DependencyInfo.serializationFormatVersion)
+        md5.add(number: ClangModuleDependencyGraph.dependencyRegistrationVersion)
         return md5.signature
     }
 
@@ -148,9 +149,9 @@ public final class ClangScanTaskAction: TaskAction, BuildValueValidatingTaskActi
         // A failed scan can't discover directories, but llbuild drops this command's recorded dependencies when it reruns. Re-register the ones the last successful scan found so that the next build still notices changes in them. This covers every way of failing before the scan succeeds, including failing to parse the command line.
         var scanSucceeded = false
         defer {
-            if !scanSucceeded, let previous = try? clangModuleDependencyGraph.queryDependencies(at: explicitModulesPayload.scanningOutputPath, fileSystem: executionDelegate.fs) {
-                for dir in previous.directories {
-                    dynamicExecutionDelegate.discoveredDependencyDirectoryTree(dir)
+            if !scanSucceeded, let previous = try? ClangModuleDependencyGraph.queryDirectories(at: explicitModulesPayload.scanningOutputPath, fileSystem: executionDelegate.fs) {
+                for dir in previous {
+                    dynamicExecutionDelegate.discoveredDependencyModuleDirectory(dir)
                 }
             }
         }
@@ -201,11 +202,11 @@ public final class ClangScanTaskAction: TaskAction, BuildValueValidatingTaskActi
 
         var dependencyPaths = result.dependencyPaths
         let directoryPaths = result.directoryPaths
-        if let filteringPath = explicitModulesPayload.dependencyFilteringRootPath {
+        if let prefix = ClangModuleDependencyGraph.dependencyFilteringPrefix(explicitModulesPayload.dependencyFilteringRootPath) {
             dependencyPaths = dependencyPaths.filter {
                 // We intentionally do a prefix check instead of an ancestor check here, for performance reasons. The filtering path (SDK path) and paths returned by the compiler are guaranteed to be normalized, which makes this safe.
                 // TODO: Replace with rdar://107496178 (libClang dependency scanner should not report system headers when -MMD is passed on the command line) when that is available.
-                !$0.str.hasPrefix(filteringPath.str)
+                !$0.str.hasPrefix(prefix)
             }
         }
 
@@ -223,7 +224,7 @@ public final class ClangScanTaskAction: TaskAction, BuildValueValidatingTaskActi
         // Register directory-listing dependencies (e.g. umbrella/framework module header directories) so that
         // adding or removing a file in one of these directories correctly invalidates the affected module.
         for dir in directoryPaths {
-            dynamicExecutionDelegate.discoveredDependencyDirectoryTree(dir)
+            dynamicExecutionDelegate.discoveredDependencyModuleDirectory(dir)
         }
 
         if let target = task.forTarget {

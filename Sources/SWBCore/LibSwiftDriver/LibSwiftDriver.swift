@@ -923,6 +923,17 @@ extension SwiftModuleDependencyGraph {
             return oracle
         }
 
+        let oracle = try Self.lookupDriver(graph: self, compilerLocation: compilerLocation, casOptions: casOptions, environment: environment).1!
+        assert(oracle === oracleRegistry[key])
+        return oracle
+    }
+
+    package static func swiftScanLibraryPath(compilerPath: Path, environment: [String: String]) throws -> Path? {
+        let (driver, _) = try lookupDriver(graph: nil, compilerLocation: .path(compilerPath), casOptions: nil, environment: environment)
+        return try driver.getSwiftScanLibPath().map { Path($0.pathString) }
+    }
+
+    private static func lookupDriver(graph: SwiftModuleDependencyGraph?, compilerLocation: LibSwiftDriver.CompilerLocation, casOptions: CASOptions?, environment: [String: String]) throws -> (Driver, InterModuleDependencyOracle?) {
         struct NullExecutor: DriverExecutor {
             let resolver: ArgsResolver
 
@@ -947,9 +958,7 @@ extension SwiftModuleDependencyGraph {
         }
 
         let diagnosticsEngine = TSCBasic.DiagnosticsEngine(handlers: [Driver.stderrDiagnosticsHandler])
-        let oracle = try LibSwiftDriver.createDriverAndOracle(graph: self, compilerLocation: compilerLocation, casOptions: casOptions, executor: NullExecutor(), commandLine: [compilerLocation.compilerOrLibraryPath.str], environment: environment, incrementalInvalidationKey: nil, diagnosticsEngine: diagnosticsEngine).1!
-        assert(oracle === oracleRegistry[key])
-        return oracle
+        return try LibSwiftDriver.createDriverAndOracle(graph: graph, compilerLocation: compilerLocation, casOptions: casOptions, executor: NullExecutor(), commandLine: [compilerLocation.compilerOrLibraryPath.str], environment: environment, incrementalInvalidationKey: nil, diagnosticsEngine: diagnosticsEngine)
     }
 }
 

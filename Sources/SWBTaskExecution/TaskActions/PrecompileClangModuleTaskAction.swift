@@ -21,6 +21,13 @@ final public class PrecompileClangModuleTaskAction: TaskAction, BuildValueValida
         return "precompile-module"
     }
 
+    public override func computeInitialSignature() -> ByteString {
+        let md5 = InsecureHashContext()
+        md5.add(bytes: super.computeInitialSignature())
+        md5.add(number: ClangModuleDependencyGraph.dependencyRegistrationVersion)
+        return md5.signature
+    }
+
     private let key: PrecompileClangModuleTaskKey
 
     // Reference for potential errors during task action callbacks that need to be propagated until performTaskAction,
@@ -161,7 +168,7 @@ final public class PrecompileClangModuleTaskAction: TaskAction, BuildValueValida
         // the directory (not each header) and so the module's file dependencies alone do not change when a header is
         // added or removed.
         for dir in dependencyInfo.directories {
-            dynamicExecutionDelegate.discoveredDependencyDirectoryTree(dir)
+            dynamicExecutionDelegate.discoveredDependencyModuleDirectory(dir)
         }
 
         guard let command = dependencyInfo.commands.only else {

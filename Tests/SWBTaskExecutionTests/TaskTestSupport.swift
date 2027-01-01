@@ -33,6 +33,8 @@ class MockDynamicTaskExecutionDelegate: DynamicTaskExecutionDelegate {
         // Do nothing for now.
     }
 
+    func discoveredDependencyModuleDirectory(_ path: Path) {}
+
     func discoveredDependencyDirectoryTree(_ path: Path) {
         // Do nothing for now.
     }

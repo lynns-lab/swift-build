@@ -31,14 +31,15 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
         case none
         case compilation
         case planning
+        case planningAfterHeaderChange
     }
 
     /// Verifies that a header added to a clang umbrella directory is seen by the Swift driver's explicit module planning, when the planning reruns because a Swift source file changed in the same build.
     ///
     /// The scanner reuses clang's scanning PCMs from the module cache, which persists across builds. It only knows an umbrella directory changed if the build system reports it, and llbuild only learns that before the planning runs if the planning task asks for its directory dependencies to be checked first. Without both, the planning reuses the stale PCM, misses the module the new header imports, and the build fails.
     ///
-    /// When `failedBuildInBetween` isn't `.none`, a failed build runs between the two. llbuild drops a command's recorded dependencies when it reruns, so the failed build has to keep the directory recorded for the build after it to notice the new header. That holds whether the build fails in the Swift compilation, after planning succeeded, or in the planning, which then has no dependency graph to take the directories from.
-    @Test(.requireSDKs(.host), .requireDependencyScannerDirectoryDependencies, .requireDependencyScannerInvalidatedPaths, .requireSwiftScannerDirectoryDependencies, .requireLLBuild(apiVersion: 21), arguments: FailedBuildInBetween.allCases)
+    /// A change before a failed scan must still invalidate the cached module on retry. Changes after a failure need the last successful scan's directory list.
+    @Test(.requireSDKs(.host), .requireSwiftScannerDirectoryDependencies, .requireDependencyScannerDirectoryDependencies, .requireDependencyScannerInvalidatedPaths, .requireLLBuild(apiVersion: 21), arguments: FailedBuildInBetween.allCases)
     func explicitModulesUmbrellaDirectoryDependency(failedBuildInBetween: FailedBuildInBetween) async throws {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in
             let umbrellaDir = tmpDirPath.join("Test/aProject/UmbrellaHeaders")
@@ -134,6 +135,20 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
             // The scanning PCM is only invalidated if it was built before the next build's scanner starts, and the comparison is in whole seconds.
             try await _Concurrency.Task.sleep(for: .seconds(2))
 
+            func addHeader() async throws {
+                try await tester.fs.writeFileContents(umbrellaDir.join("Second.h")) { stream in
+                    stream <<<
+                    """
+                    #include <Other.h>
+                    void second_fn(OtherInt);
+                    """
+                }
+            }
+
+            if failedBuildInBetween == .planningAfterHeaderChange {
+                try await addHeader()
+            }
+
             switch failedBuildInBetween {
             case .none:
                 break
@@ -154,7 +169,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                     results.checkError(.contains("cannot find 'missing_fn' in scope"))
                     results.checkError(.prefix("Command SwiftCompile failed."), failIfNotFound: false)
                 }
-            case .planning:
+            case .planning, .planningAfterHeaderChange:
                 // The scanner can't find this module, so the planning fails before it produces a dependency graph.
                 try await tester.fs.writeFileContents(sourcePath) { stream in
                     stream <<<
@@ -170,13 +185,8 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                 }
             }
 
-            // Add a header and use it from a changed source file, so the planning reruns because of the source change and not only because of the directory.
-            try await tester.fs.writeFileContents(umbrellaDir.join("Second.h")) { stream in
-                stream <<<
-                """
-                #include <Other.h>
-                void second_fn(OtherInt);
-                """
+            if failedBuildInBetween != .planningAfterHeaderChange {
+                try await addHeader()
             }
             try await tester.fs.writeFileContents(sourcePath) { stream in
                 stream <<<
@@ -2868,6 +2878,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                                     "ARCHS": "arm64e",
 
                                     "SWIFT_USE_INTEGRATED_DRIVER": "YES",
+                                    "SWIFT_ENABLE_EXPLICIT_MODULES": "YES",
                                 ])
                         ],
                         targets: [
@@ -2879,6 +2890,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                                         "file1.swift",
                                         "file2.swift",
                                     ]),
+                                    TestShellScriptBuildPhase(name: "Metadata", originalObjectID: "Metadata", contents: #"touch "$SCRIPT_OUTPUT_FILE_0""#, inputs: ["$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"], outputs: ["$(SRCROOT)/Headers/metadata.txt"]),
                                 ]),
                             TestStandardTarget(
                                 "TargetB",
@@ -2896,6 +2908,9 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
             let parameters = BuildParameters(configuration: "Debug")
             let buildRequest = BuildRequest(parameters: parameters, buildTargets: tester.workspace.projects[0].targets.map({ BuildRequest.BuildTargetInfo(parameters: parameters, target: $0) }), continueBuildingAfterErrors: true, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
             let SRCROOT = testWorkspace.sourceRoot.join("aProject")
+
+            let headers = SRCROOT.join("Headers")
+            try tester.fs.createDirectory(headers, recursive: true)
 
             // Create the source files.
             try await tester.fs.writeFileContents(SRCROOT.join("Sources/file1.swift")) { file in
@@ -2933,6 +2948,7 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
                 results.checkNoErrors()
                 return try results.checkTask(.matchRuleType("SwiftDriver"), .matchTargetName("TargetA")) { task in
                     let driver = try #require((task.payload as? SwiftTaskPayload)?.driverPayload)
+                    #expect(driver.explicitModulesEnabled)
                     return driver.directoryDependenciesPath
                 }
             }
@@ -2944,9 +2960,20 @@ fileprivate struct SwiftDriverTests: CoreBasedTests {
             // another null build
             try await tester.checkNullBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true)
 
+            // A failed scan restores the last directory list. Its files include an unrelated post-link output.
+            try tester.fs.write(recordPath, contents: ByteString(encodingAsUTF8: headers.str))
+            let source = SRCROOT.join("Sources/file1.swift")
+            let original = try tester.fs.read(source)
+            try tester.fs.write(source, contents: "import MissingModule")
+            try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
+                results.checkError(.contains("MissingModule"))
+            }
+            try tester.fs.write(source, contents: original)
+            try await tester.checkBuild(runDestination: .macOS, buildRequest: buildRequest, persistent: true) { results in
+                results.checkNoErrors()
+            }
+
             // Implicit builds must ignore the last explicit scan's directory list.
-            let headers = SRCROOT.join("Headers")
-            try tester.fs.createDirectory(headers)
             try tester.fs.write(recordPath, contents: ByteString(encodingAsUTF8: headers.str))
             let implicit = BuildParameters(configuration: "Debug", overrides: ["SWIFT_ENABLE_EXPLICIT_MODULES": "NO"])
             try await tester.checkBuild(parameters: implicit, runDestination: .macOS, persistent: true) { results in

@@ -623,7 +623,7 @@ package final class BuildOperation: BuildSystemOperation {
                 if let buildOnlyTheseOutputs = buildOutputMap?.keys {
                     // Build selected outputs, the build fails if one operation failed.
                     result = await _Concurrency.Task.detachNewThread(name: "llb_buildsystem_build_node") {
-                        !buildOnlyTheseOutputs.map({ return system.build(node: Path($0).strWithPosixSlashes) }).contains(false)
+                        !buildOnlyTheseOutputs.map { self.buildNode(Path($0).strWithPosixSlashes, with: system) }.contains(false)
                     }
                 } else if let buildOnlyTheseNodes = nodesToBuild {
                     // Build selected nodes, the build fails if one operation failed.
@@ -634,7 +634,7 @@ package final class BuildOperation: BuildSystemOperation {
                             currResult = false
                             break
                         }
-                        let success = await _Concurrency.Task.detachNewThread(name: "llb_buildsystem_build_node") { system.build(node: nodeToPrepare.nodeName) }
+                        let success = await _Concurrency.Task.detachNewThread(name: "llb_buildsystem_build_node") { self.buildNode(nodeToPrepare.nodeName, with: system) }
 
                         // Pass the modification time of the 'prepare-for-index' marker file to the client.
                         // The client can use this info to determine whether it needs to update its state or not.
@@ -949,6 +949,119 @@ package final class BuildOperation: BuildSystemOperation {
         }
     }
 
+    /// A single-file or indexing request can run several llbuild iterations. Each iteration
+    /// validates its own dependencies, including changes made by the previous one.
+    private func buildNode(_ node: String, with system: BuildSystem) -> Bool {
+        moduleListings.removeAll()
+        priorDirectories.removeAll()
+        preflightListings.withLock { $0.removeAll() }
+        incrementalScans.withLock { $0.removeAll() }
+        completedOutputs.withLock {
+            $0.tasks.removeAll()
+            $0.paths.removeAll()
+        }
+        return system.build(node: node)
+    }
+
+    /// The scanner records the root only. Track changes to names and directory membership
+    /// throughout the tree, leaving file contents to the scanner's file dependencies.
+    package static func moduleDirectoryListing(_ path: Path, fs: any FSProxy, outputs: Set<Path>) -> (signature: UInt64, directories: [Path]) {
+        let hash = InsecureHashContext()
+        var directories = OrderedSet<Path>()
+        var pending = [path]
+        var visited = Set<Path>()
+        while let directory = pending.popLast() {
+            let resolved = (try? fs.realpath(directory)) ?? directory
+            // Keep the scanner's spelling. A link can point outside the scanned tree,
+            // where an unrelated task may start writing in a subsequent build.
+            directories.append(directory)
+            if outputs.contains(resolved) || path.isAncestor(of: resolved) {
+                directories.append(resolved)
+            }
+            hash.add(number: directory.str.utf8.count)
+            hash.add(string: directory.str)
+            hash.add(number: resolved.str.utf8.count)
+            hash.add(string: resolved.str)
+            // Every alias contributes its destination, but enumerate each physical directory once.
+            guard visited.insert(resolved).inserted else { continue }
+            guard let names = try? fs.listdir(directory) else {
+                // A removed directory must trigger a new scan, not prevent the scan from running.
+                hash.add(number: -1)
+                continue
+            }
+            hash.add(number: names.count)
+            for name in names.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
+                hash.add(number: name.utf8.count)
+                hash.add(string: name)
+                let child = directory.join(name)
+                // A dangling header symlink can gain a target without a change to its name.
+                if fs.isDirectory(child) {
+                    hash.add(number: 2)
+                    pending.append(child)
+                } else {
+                    hash.add(number: fs.exists(child) ? 1 : 0)
+                }
+            }
+        }
+        // llbuild uses a 64-bit signature. The digest contains at least 32 hexadecimal digits.
+        return (UInt64(hash.signature.asString.prefix(16), radix: 16)!, directories.elements)
+    }
+
+    /// Only promote nested directories to dependencies when the producer has already supplied
+    /// the directory to this scan. A post-link output can itself become a directory.
+    fileprivate let completedOutputs = SWBMutex((tasks: [SWBTaskExecution.Task](), paths: Set<Path>()))
+
+    fileprivate func hasCompletedProducer(for path: Path) -> Bool {
+        // Most scans have no generated subdirectories. Decode interned output paths only on demand.
+        completedOutputs.withLock { outputs in
+            if outputs.paths.contains(path) { return true }
+            for task in outputs.tasks { outputs.paths.formUnion(task.outputPaths) }
+            outputs.tasks.removeAll(keepingCapacity: true)
+            return outputs.paths.contains(path)
+        }
+    }
+
+    private let moduleListings = Registry<Path, Lazy<(signature: UInt64, directories: [Path])>>()
+
+    fileprivate func moduleDirectoryListing(_ path: Path) -> (signature: UInt64, directories: [Path]) {
+        moduleListings.getOrInsert(path, isValid: { _ in true }) {
+            Self.moduleDirectoryListing(path, fs: fs, outputs: buildDescription.allOutputPaths)
+        }
+    }
+
+    /// llbuild persists each scan's directory edges, including those absent from an old or
+    /// missing recovery file. Only the listing work itself is shared across scans.
+    fileprivate let preflightListings = SWBMutex<[String: Set<Path>]>([:])
+    fileprivate let incrementalScans = SWBMutex<Set<Path>>([])
+    fileprivate let priorDirectories = Registry<Path, [Path]>()
+
+    fileprivate func scanRecord(for task: any ExecutableTask) -> Path? {
+        if let payload = (task.payload as? SwiftTaskPayload)?.driverPayload, payload.explicitModulesEnabled {
+            return payload.directoryDependenciesPath
+        }
+        return (task.payload as? ClangTaskPayload)?.explicitModulesPayload?.scanningOutputPath
+    }
+
+    fileprivate func previousScanDirectories(for task: any ExecutableTask) -> [Path]? {
+        if let payload = (task.payload as? SwiftTaskPayload)?.driverPayload {
+            return SwiftDriverJobSchedulingTaskAction.previousDirectories(for: payload, fs: fs)
+        }
+        if let payload = (task.payload as? ClangTaskPayload)?.explicitModulesPayload {
+            return try? ClangModuleDependencyGraph.queryDirectories(at: payload.scanningOutputPath, fileSystem: fs)
+        }
+        return []
+    }
+
+    fileprivate func listingsBeforeScan(for task: any ExecutableTask) -> Set<Path> {
+        guard let record = scanRecord(for: task) else { return [] }
+        if llbuildSupportsCheckingDirectoryDependenciesBeforeRunning {
+            let scan = record.str.md5()
+            return preflightListings.withLock { $0[scan] ?? [] }
+        }
+        guard incrementalScans.withLock({ $0.contains(record) }) else { return [] }
+        return Set(priorDirectories.getOrInsert(record) { previousScanDirectories(for: task) ?? [] })
+    }
+
     private let dependenciesByDependentTargetGUID = LazyCache<[TargetDependencyRelationship], [String: Set<TargetDescription>]> {
         var result: [String: Set<TargetDescription>] = [:]
         for edge in $0 {
@@ -1130,6 +1243,18 @@ private struct OperatorSystemAdaptorDynamicContext: DynamicTaskExecutionDelegate
         commandInterface.commandDiscoveredDependency(key: BuildKey.DirectoryTreeSignature(path: path.str, filters: []))
     }
 
+    func discoveredDependencyModuleDirectory(_ path: Path) {
+        // Wait for directory producers, excluding individual files that may be produced post-link.
+        for producer in adaptor.operation.moduleDirectoryListing(path).directories {
+            if producer != path && adaptor.operation.buildDescription.allOutputPaths.contains(producer) && !adaptor.operation.hasCompletedProducer(for: producer) { continue }
+            commandInterface.commandDiscoveredDependency(key: BuildKey.DirectoryTreeSignature(path: producer.strWithPosixSlashes, filters: ["*"]))
+        }
+        if llbuildSupportsCheckingDirectoryDependenciesBeforeRunning, let record = adaptor.operation.scanRecord(for: task) {
+            commandInterface.commandDiscoveredDependency(key: ModuleDirectoryCommand.marker(for: record, directory: path))
+        }
+        commandInterface.commandDiscoveredDependency(key: ModuleDirectoryCommand.key(path))
+    }
+
     func requestDynamicTask(
         toolIdentifier: String,
         taskKey: DynamicTaskKey,
@@ -1285,6 +1410,14 @@ private class InProcessCommand: SWBLLBuild.ExternalCommand, SWBLLBuild.ExternalD
             task: task,
             allowsExternalToolExecution: adaptor.userPreferences.allowsExternalToolExecution
         )
+        if action is ClangScanTaskAction || action is SwiftDriverTaskAction {
+            // The driver reserves the slot after the execution inputs for its CAS request.
+            var nextID = UInt(task.executionInputs?.count ?? 0) + 1
+            for directory in adaptor.operation.listingsBeforeScan(for: task) {
+                commandInterface.commandsNeedsSingleUseInput(key: ModuleDirectoryCommand.key(directory), inputID: nextID)
+                nextID += 1
+            }
+        }
         action.taskSetup(task, executionDelegate: adaptor.operation, dynamicExecutionDelegate: adaptorInterfaceDelegate)
     }
 
@@ -1397,6 +1530,60 @@ private class BuildValueValidatingInProcessCommand: InProcessCommand, ProducesCu
 
 
 
+/// All translation units that import a module share its directory listing.
+/// Only entry names and directory membership matter. Producers of unrelated files may
+/// run after the scan, and asking llbuild for those files would introduce a cycle.
+private final class ModuleDirectoryCommand: SWBLLBuild.ExternalCommand, ProducesCustomBuildValue {
+    static let prefix = "swift-build-module-directory "
+    let path: Path
+    let adaptor: OperationSystemAdaptor
+
+    init(path: Path, adaptor: OperationSystemAdaptor) {
+        self.path = path
+        self.adaptor = adaptor
+    }
+
+    // llbuild only preflights tree signatures when another input already requires a scan.
+    // A filtered tree checks its Stat key on every build. Use a virtual node so the marker
+    // can identify the consumer without introducing a filesystem producer or walking the tree.
+    private static let markerPrefix = "<swift-build-scan-directory "
+
+    static func marker(for record: Path, directory: Path) -> BuildKey.DirectoryTreeSignature {
+        BuildKey.DirectoryTreeSignature(path: markerPrefix + record.str.md5() + " " + directory.str + ">", filters: ["*"])
+    }
+
+    static func marker(for stat: BuildKey.Stat) -> (scan: String, directory: Path)? {
+        let path = stat.path
+        guard path.hasPrefix(markerPrefix), path.hasSuffix(">") else { return nil }
+        let parts = path.dropFirst(markerPrefix.count).dropLast().split(separator: " ", maxSplits: 1)
+        guard parts.count == 2 else { return nil }
+        return (String(parts[0]), Path(parts[1]))
+    }
+
+    static func key(_ directory: Path) -> BuildKey.CustomTask {
+        BuildKey.CustomTask(name: prefix + directory.str, taskData: "")
+    }
+
+    static func directory(for key: BuildKey.CustomTask) -> Path? {
+        let name = key.name
+        guard name.hasPrefix(prefix) else { return nil }
+        return Path(String(name.dropFirst(prefix.count)))
+    }
+
+    func getSignature(_ command: Command) -> [UInt8] {
+        Array(path.str.utf8)
+    }
+
+    func isResultValid(_ command: Command, _ buildValue: BuildValue) -> Bool {
+        guard let prior = buildValue as? BuildValue.DirectoryTreeSignature else { return false }
+        return prior.signature == adaptor.operation.moduleDirectoryListing(path).signature
+    }
+
+    func execute(_ command: Command, _ commandInterface: BuildSystemCommandInterface) -> BuildValue {
+        BuildValue.DirectoryTreeSignature(signature: adaptor.operation.moduleDirectoryListing(path).signature)
+    }
+}
+
 private final class InProcessTool:  SWBLLBuild.Tool {
     let actionType: TaskAction.Type
     let description: BuildDescription
@@ -1434,6 +1621,9 @@ private final class InProcessTool:  SWBLLBuild.Tool {
     }
 
     func createCustomCommand(_ buildKey: BuildKey.CustomTask) -> (any ExternalCommand)? {
+        if let directory = ModuleDirectoryCommand.directory(for: buildKey) {
+            return ModuleDirectoryCommand(path: directory, adaptor: adaptor)
+        }
         let byteString = ByteString(buildKey.taskDataBytes)
         let deserializer = MsgPackDeserializer.init(
             byteString,
@@ -2016,6 +2206,10 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         // Ignore gate tasks.
         guard !task.isGate else { return }
 
+        if !task.isDynamic && (kind == .isComplete || kind == .isUpToDate) {
+            operation.completedOutputs.withLock { $0.tasks.append(task) }
+        }
+
         // Update the target task counts.
         queue.async {
             switch kind {
@@ -2484,6 +2678,9 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
             }
             return "'\(execDescription)'"
         case let buildKey as BuildKey.CustomTask:
+            if let directory = ModuleDirectoryCommand.directory(for: buildKey) {
+                return "module contents of '\(directory.str)'"
+            }
             guard let task = lookupTask(TaskIdentifier(rawValue: buildKey.name)), let execDescription = task.execDescription else {
                 return "<unknown custom task>"
             }
@@ -2605,10 +2802,30 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         return diff
     }
 
+    private func prepareRescan(for task: SWBTaskExecution.Task, reason: RuleRunReason) {
+        guard task.action is SwiftDriverJobSchedulingTaskAction || task.action is ClangScanTaskAction,
+              let record = operation.scanRecord(for: task) else { return }
+        if !llbuildSupportsCheckingDirectoryDependenciesBeforeRunning {
+            _ = operation.incrementalScans.withLock { $0.insert(record) }
+        }
+        guard reason == .invalidValue || reason == .signatureChanged else { return }
+        // A failed scan may have advanced llbuild's directory signatures without refreshing its cached modules.
+        let directories = operation.priorDirectories.getOrInsert(record) { operation.previousScanDirectories(for: task) ?? [] }
+        for directory in directories {
+            dynamicOperationContext.addInvalidatedDirectory(directory)
+        }
+    }
+
     func determinedRuleNeedsToRun(_ rule: BuildKey, reason: RuleRunReason, inputRule: BuildKey?) {
-        // A directory whose listing changed may be a dependency of a module in the dependency scanner's persistent module cache. The scanner has to be told, because it doesn't check directory listings itself. llbuild reports this before the scan which depends on the directory runs, but only for rules it has a previous result for. A command or directory with no history reports nothing.
+        // Scanners don't check directory listings in their persistent module caches.
         if reason == .invalidValue, let directoryContents = rule as? BuildKey.DirectoryContents {
             dynamicOperationContext.addInvalidatedDirectory(Path(directoryContents.path))
+        } else if reason == .invalidValue, let stat = rule as? BuildKey.Stat, let marker = ModuleDirectoryCommand.marker(for: stat) {
+            _ = operation.preflightListings.withLock { $0[marker.scan, default: []].insert(marker.directory) }
+        } else if let listing = rule as? BuildKey.CustomTask, let directory = ModuleDirectoryCommand.directory(for: listing) {
+            dynamicOperationContext.addInvalidatedDirectory(directory)
+        } else if reason == .invalidValue || reason == .signatureChanged || (!llbuildSupportsCheckingDirectoryDependenciesBeforeRunning && reason == .inputRebuilt), let command = rule as? BuildKey.Command, let task = description.taskStore.task(for: TaskIdentifier(rawValue: command.name)) {
+            prepareRescan(for: task, reason: reason)
         }
 
         if operation.request.recordBuildBacktraces {

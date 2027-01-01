@@ -236,6 +236,9 @@ public protocol DynamicTaskExecutionDelegate: ActivityReporter {
     /// Signals that a directory tree was discovered to be a dependency, after the TaskAction was executed.
     func discoveredDependencyDirectoryTree(_ path: Path)
 
+    /// Tracks a module's directory listing without ordering the scan after unrelated generated files.
+    func discoveredDependencyModuleDirectory(_ path: Path)
+
     /// Spawns a sub-process and waits for it to finish.
     ///
     /// - commandLine: Arguments for launching the process
