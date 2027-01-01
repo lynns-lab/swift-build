@@ -41,6 +41,7 @@ fileprivate struct CopyTests: CoreBasedTests {
                                 "Empty",
                                 buildConfigurations: [TestBuildConfiguration("Debug")],
                                 buildPhases: [
+                                    TestShellScriptBuildPhase(name: "Generate", originalObjectID: "Generate", contents: #"echo generated > "$SCRIPT_OUTPUT_FILE_0""#, outputs: ["$(SRCROOT)/MyOtherDirectory/generated.txt"]),
                                     TestCopyFilesBuildPhase([TestBuildFile("MyDirectory")], destinationSubfolder: .absolute, destinationSubpath: tmpDirPath.join("out").str, onlyForDeployment: false),
                                     TestShellScriptBuildPhase(name: "", originalObjectID: "", inputs: [tmpDirPath.join("out").join("MyDirectory").str], outputs: [tmpDirPath.join("out2").str])
                                 ])])])
@@ -52,9 +53,16 @@ fileprivate struct CopyTests: CoreBasedTests {
             try tester.fs.write(SRCROOT.join("MyOtherDirectory").join("file.txt"), contents: "Foo")
             try tester.fs.symlink(SRCROOT.join("MyDirectory"), target: Path("MyDirectory").join("file.txt").join("..").join("..").join("MyOtherDirectory"))
 
-            try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .host) { results in
+            let copy = tmpDirPath.join("out").join("MyDirectory")
+            try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .host, persistent: true) { results in
                 results.checkNoDiagnostics()
-                try #expect(tester.fs.listdir(tmpDirPath.join("out").join("MyDirectory")) == ["file.txt"])
+                try #expect(tester.fs.listdir(copy).sorted() == ["file.txt", "generated.txt"])
+            }
+
+            try await tester.fs.writeFileContents(SRCROOT.join("MyOtherDirectory").join("file.txt"), waitForNewTimestamp: true) { $0 <<< "Changed" }
+            try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .host, persistent: true) { results in
+                results.checkNoDiagnostics()
+                try #expect(tester.fs.read(copy.join("file.txt")) == "Changed")
             }
         }
     }
