@@ -429,48 +429,29 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
                 let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
                 if isObjectLibrary {
-                    var product = (reference as? ProductReference)?.target as? StandardTarget
-                    var explicitVariant: String?
-                    var fileProducer: ConfiguredTarget?
-                    if product == nil, let match = context.objectLibraryProducer(for: buildFile, path: absolutePath, owner: owner, filters: buildFilesContext) {
-                        if isPackageTargetWithoutProduct(match.target.target, in: context.workspaceContext, buildFilesContext: buildFilesContext) { continue }
-                        product = match.target.target as? StandardTarget
-                        fileProducer = match.target
-                        settingsForRef = match.settings
-                        explicitVariant = match.variant == "normal" ? nil : match.variant
-                    }
-                    if let product, let settings = settingsForRef {
-                        libraryItem = .targetProduct(guid: product.guid)
-                        let producer = settings.globalScope
-                        let requested = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
-                        let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
-                        let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
-                        absolutePath = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
-                        guard visitedObjectLibraries.insert(absolutePath).inserted else { continue }
-                        objectLibraryAliases = settings.objectLibraryPaths(for: variant)
-                        if variant != "normal" && explicitVariant == nil {
-                            objectLibraryAliases += settings.objectLibraryPaths(for: "normal")
+                    if let library = try context.objectLibrary(for: buildFile, reference: reference, path: absolutePath, owner: owner, scope: scope, filters: buildFilesContext) {
+                        absolutePath = library.path
+                        guard visitedObjectLibraries.insert(absolutePath).inserted, library.hasInputs else { continue }
+                        libraryItem = .targetProduct(guid: library.resolver.producer.target.guid)
+                        settingsForRef = library.resolver.settings
+                        objectLibraryAliases = library.aliases
+                        objectLibraryScope = library.scope
+                        if library.usesFallback {
+                            warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                         }
-                        let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
-                        objectLibraryScope = slice
-
-                        if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib", product.frameworksBuildPhase != nil {
-                            let target = fileProducer ?? resolver.configuredTarget.flatMap {
-                                context.globalProductPlan.dependencies(of: $0).filter { $0.target === product }.only
-                            } ?? ConfiguredTarget(parameters: settings.parameters, target: product)
-                            let library = FrameworksPhaseResolver(context: context, settings: settings, filePathResolver: FilePathResolver(scope: slice), producer: target)
-                            let dependencies = context.computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(slice), in: library)
+                        if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib" {
+                            let dependencies = context.computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(library.scope), in: library.resolver)
                             buildFiles.append(contentsOf: dependencies.reversed())
                         }
                     } else if objectLibraryIndices[absolutePath] != nil {
                         continue
                     }
-                } else if variantAware, let reference, fileType.conformsTo(identifier: "compiled.mach-o.objfile") {
+                } else if variantAware, let reference {
                     // Ld's image suffix does not apply to objects passed by absolute path.
-                    let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
-                    (_, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile, reference: reference, inVariant: variant)
-                }
-                if variantAware {
+                    if fileType.conformsTo(identifier: "compiled.mach-o.objfile") {
+                        let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
+                        (_, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile, reference: reference, inVariant: variant)
+                    }
                     warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                 }
             } catch WorkspaceErrors.missingPackageProduct(let packageName) {

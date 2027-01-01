@@ -890,25 +890,20 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
 
         // Check if there are any object files or package products in the framework build phase.
         if let frameworkBuildPhase = target.frameworksBuildPhase {
-            let containsObjectFile = frameworkBuildPhase.buildFiles.contains {
-                if let path = namedObjectLibraryPath($0) {
-                    let target = objectLibraryProducer(for: $0, path: path, owner: nil, filters: context)?.target.target
-                    return !context.isExcluded(path, platformFilters: $0.platformFilters, buildConfigurationFilters: $0.buildConfigurationFilters) && !isPackageTargetWithoutProduct(target, in: workspaceContext, buildFilesContext: context)
-                }
-                guard let buildFile = try? resolveBuildFileReference($0), !context.isExcluded(buildFile.absolutePath, platformFilters: $0.platformFilters, buildConfigurationFilters: $0.buildConfigurationFilters) else {
+            let containsObjectFile = frameworkBuildPhase.buildFiles.contains { file in
+                let resolved = try? resolveBuildFileReference(file)
+                guard let path = resolved?.absolutePath ?? namedObjectLibraryPath(file),
+                      !context.isExcluded(path, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters) else {
                     return false
                 }
-
-                // We will produce a product if the target type is a package product.
-                if (buildFile.reference as? ProductReference)?.target?.type == .packageProduct {
+                if (resolved?.reference as? ProductReference)?.target?.type == .packageProduct {
                     return true
                 }
-
-                if buildFile.fileType.conformsTo(identifier: "compiled.object-library") {
-                    let target = (buildFile.reference as? ProductReference)?.target ?? objectLibraryProducer(for: $0, path: buildFile.absolutePath, owner: nil, filters: context)?.target.target
-                    return !isPackageTargetWithoutProduct(target, in: workspaceContext, buildFilesContext: context)
+                if resolved == nil || resolved?.fileType.conformsTo(identifier: "compiled.object-library") == true {
+                    let product = try? objectLibrary(for: file, reference: resolved?.reference, path: path, owner: nil, scope: scope, filters: context)
+                    return product?.hasInputs ?? true
                 }
-                return buildFile.fileType.conformsTo(identifier: "compiled.mach-o.objfile")
+                return resolved?.fileType.conformsTo(identifier: "compiled.mach-o.objfile") == true
             }
 
             if containsObjectFile {
@@ -1640,7 +1635,41 @@ extension TaskProducerContext {
         }
     }
 
-    func objectLibraryProducer(for file: BuildFile, path: Path, owner: FrameworksPhaseResolver?, filters: BuildFilesProcessingContext) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
+    func objectLibrary(for file: BuildFile, reference: Reference?, path: Path, owner: FrameworksPhaseResolver?, scope: MacroEvaluationScope, filters: BuildFilesProcessingContext) throws -> ObjectLibraryProduct? {
+        let resolver: any BuildFileResolution = owner ?? self
+        let target: ConfiguredTarget
+        let settings: Settings
+        let explicitVariant: String?
+        if let product = (reference as? ProductReference)?.target as? StandardTarget {
+            settings = resolver.settingsForProductReferenceTarget(product, parameters: resolver.settings.parameters)
+            target = resolver.configuredTarget.flatMap {
+                globalProductPlan.dependencies(of: $0).filter { $0.target === product }.only
+            } ?? ConfiguredTarget(parameters: settings.parameters, target: product)
+            explicitVariant = nil
+        } else if let match = objectLibraryProducer(for: file, path: path, owner: owner, filters: filters) {
+            target = match.target
+            settings = match.settings
+            explicitVariant = match.variant == "normal" ? nil : match.variant
+        } else {
+            return nil
+        }
+
+        let producer = settings.globalScope
+        let requested = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
+        let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
+        let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
+        let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
+        let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
+        let library = FrameworksPhaseResolver(context: self, settings: settings, filePathResolver: FilePathResolver(scope: slice), producer: target)
+        var aliases = settings.objectLibraryPaths(for: variant)
+        if variant != "normal" && explicitVariant == nil {
+            aliases += settings.objectLibraryPaths(for: "normal")
+        }
+        let output = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+        return ObjectLibraryProduct(resolver: library, scope: slice, path: output, aliases: aliases, usesFallback: variantAware && requested != "normal" && variant == "normal")
+    }
+
+    private func objectLibraryProducer(for file: BuildFile, path: Path, owner: FrameworksPhaseResolver?, filters: BuildFilesProcessingContext) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
         let path = path.normalize()
         func match(_ target: ConfiguredTarget, _ settings: Settings) -> (ConfiguredTarget, Settings, String)? {
             guard settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib",
@@ -1731,7 +1760,7 @@ extension TaskProducerContext {
                 // If this is the top-level, we always add all entries, except references to package targets which produce nothing
                 // (for example header-only modules): there is no file to link.
                 if isTopLevel {
-                    if case .targetProduct(let guid) = buildFile.buildableItem,
+                    if !isObjectLibrary, case .targetProduct(let guid) = buildFile.buildableItem,
                        isPackageTargetWithoutProduct(workspaceContext.workspace.target(for: guid), in: workspaceContext, buildFilesContext: buildFilesContext) {
                         continue
                     }
@@ -1747,7 +1776,7 @@ extension TaskProducerContext {
                     }
                 case .targetProduct(let guid):
                     if seenReferenceGUIDs.insert(guid).inserted,
-                       !isPackageTargetWithoutProduct(workspaceContext.workspace.target(for: guid), in: workspaceContext, buildFilesContext: buildFilesContext) {
+                       isObjectLibrary || !isPackageTargetWithoutProduct(workspaceContext.workspace.target(for: guid), in: workspaceContext, buildFilesContext: buildFilesContext) {
                         result.append((buildFile, fileOwner))
                     }
 
@@ -1767,6 +1796,34 @@ extension TaskProducerContext {
         visit(frameworksPhase, of: rootTarget)
 
         return result
+    }
+}
+
+struct ObjectLibraryProduct {
+    let resolver: FrameworksPhaseResolver
+    let scope: MacroEvaluationScope
+    let path: Path
+    let aliases: [Path]
+    let usesFallback: Bool
+
+    // Check inputs in the producer's resolved configuration, variant and architecture.
+    var hasInputs: Bool {
+        guard let target = resolver.producer.target as? StandardTarget else { return true }
+        let filters = BuildFilesProcessingContext(scope)
+        if scope.generatesAppleGenericVersioningFile(filters) || target.sourcesBuildPhase.map({ scope.generatesKernelExtensionModuleInfoFile(filters, resolver.settings, $0) }) == true {
+            return true
+        }
+        return target.buildPhases.contains { phase in
+            if phase is HeadersBuildPhase { return false }
+            guard let phase = phase as? BuildPhaseWithBuildFiles else { return true }
+            return phase.buildFiles.contains { file in
+                let path = (try? resolver.resolveBuildFileReference(file).absolutePath) ?? resolver.namedObjectLibraryPath(file)
+                guard let path else {
+                    return filters.currentPlatformFilter.matches(file.platformFilters) && filters.currentBuildConfigurationFilter.matches(file.buildConfigurationFilters)
+                }
+                return !filters.isExcluded(path, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters)
+            }
+        }
     }
 }
 
@@ -1801,7 +1858,7 @@ extension BuildFileResolution {
 /// Such a target has no sources to compile and nothing linked into it, so its link task is never created and no task
 /// outputs its product. Listing that product as a linker input would make the link wait for a file which can never exist.
 /// Any build phase which could produce output other than through build files (scripts, copy files, ...) makes this return false.
-func isPackageTargetWithoutProduct(_ target: Target?, in workspaceContext: WorkspaceContext, buildFilesContext: BuildFilesProcessingContext) -> Bool {
+private func isPackageTargetWithoutProduct(_ target: Target?, in workspaceContext: WorkspaceContext, buildFilesContext: BuildFilesProcessingContext) -> Bool {
     guard let target = target as? StandardTarget, workspaceContext.workspace.project(for: target).isPackage else {
         return false
     }
