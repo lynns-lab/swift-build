@@ -223,6 +223,8 @@ package final class BuildDescriptionManager: Sendable {
             }
         }
         var casValidationInfos: OrderedDictionary<CASValidationInfoKey, BuildDescription.CASValidationInfo> = [:]
+        // Targets that only order other tasks don't contribute cache paths or pruning settings.
+        let targetsWithTasks = Set(plan.tasks.lazy.compactMap { $0.execTask.isGate ? nil : $0.forTarget })
         var moduleCachePruningInfo = BuildDescription.PostBuildSettingsInfo.ModuleCachePruningInfo()
         var targetSettingsInfoPerTarget: [ConfiguredTarget: BuildDescription.TargetSettingsInfo] = [:]
         let hostOperatingSystem = planRequest.workspaceContext.core.hostOperatingSystem
@@ -273,7 +275,7 @@ package final class BuildDescriptionManager: Sendable {
                 }
             }
 
-            do {
+            if targetsWithTasks.contains(target) {
                 let scope = settings.globalScope
                 moduleCachePruningInfo.explicitModulesDirectories.insert(scope.evaluate(BuiltinMacros.CLANG_EXPLICIT_MODULES_OUTPUT_PATH))
                 moduleCachePruningInfo.explicitModulesDirectories.insert(scope.evaluate(BuiltinMacros.SWIFT_EXPLICIT_MODULES_OUTPUT_PATH))

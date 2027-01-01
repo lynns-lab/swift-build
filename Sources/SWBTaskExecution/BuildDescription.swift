@@ -272,8 +272,14 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
     private let targetSettingsInfoPerTarget: [ConfiguredTarget: TargetSettingsInfo]
 
     package func targetSettingsInfo(for target: ConfiguredTarget) -> TargetSettingsInfo? {
-        // A dynamic task can carry a target from a later workspace generation.
-        targetSettingsInfoPerTarget[targetsByGuid[target.guid] ?? target]
+        if let info = targetSettingsInfoPerTarget[target] {
+            return info
+        }
+        // Dynamic tasks can come from a later workspace. A rename also changes the configured GUID.
+        guard let original = targetsByGuid[target.guid] ?? targetSettingsInfoPerTarget.keys.first(where: { $0.target.guid == target.target.guid }) else {
+            return nil
+        }
+        return targetSettingsInfoPerTarget[target.replacingTarget(original.target)]
     }
 
     private let dependencyValidationPerTarget: [ConfiguredTarget: BooleanWarningLevel]

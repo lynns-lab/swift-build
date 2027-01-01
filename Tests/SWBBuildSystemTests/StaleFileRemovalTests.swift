@@ -941,6 +941,10 @@ fileprivate struct StaleFileRemovalTests: CoreBasedTests {
                                 "DSTROOT": buildDir.str,
                             ])],
                         targets: [
+                            TestAggregateTarget(
+                                "All",
+                                buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["CLANG_MODULES_PRUNE_AFTER": "0"])],
+                                dependencies: ["Library"]),
                             TestStandardTarget(
                                 "Library",
                                 type: .staticLibrary,
