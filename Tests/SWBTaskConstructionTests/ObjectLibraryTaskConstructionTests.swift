@@ -215,11 +215,10 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         let project = TestProject("App", groupTree: TestGroup("Sources", children: [
             TestFile("main.c"), TestFile("libSupport.a"),
             TestFile("Inner.objlib", path: "/tmp/Test/Package/build/Debug/Inner.objlib", fileType: "compiled.object-library", sourceTree: .absolute),
-            TestFile("Outer.objlib", path: "/tmp/Test/Package/build/Debug/Outer.objlib", fileType: "compiled.object-library", sourceTree: .absolute),
         ]), buildConfigurations: [configuration], targets: [
             TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
                 TestSourcesBuildPhase(["main.c"]),
-                TestFrameworksBuildPhase([TestBuildFile(.file("Outer.objlib")), "libSupport.a", TestBuildFile(.file("Inner.objlib"))]),
+                TestFrameworksBuildPhase([TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Debug/Outer.objlib", fileTypeIdentifier: "compiled.object-library")), "libSupport.a", TestBuildFile(.file("Inner.objlib"))]),
             ], dependencies: ["Outer"]),
         ])
         let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [
@@ -232,10 +231,11 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 TestSourcesBuildPhase(["outer.c"]),
                 TestFrameworksBuildPhase([
                     TestBuildFile(.target("Inner")), "Prebuilt.objlib",
-                    TestBuildFile(.namedReference(name: "Vendor.objlib", fileTypeIdentifier: "compiled.object-library")),
-                    TestBuildFile(.namedReference(name: "Linux.objlib", fileTypeIdentifier: "compiled.object-library"), platformFilters: [.init(platform: "linux")]),
+                    TestBuildFile(.target("Support")),
+                    TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Debug/Headers.objlib", fileTypeIdentifier: "compiled.object-library")),
                 ]),
-            ], dependencies: ["Inner"]),
+            ], dependencies: ["Inner", "Support", "Headers"]),
+            TestStandardTarget("Headers", type: .objectLibrary, buildPhases: [TestSourcesBuildPhase([])]),
             TestStandardTarget("Inner", type: .objectLibrary, buildConfigurations: [
                 TestBuildConfiguration("Debug", buildSettings: [
                     "EXCLUDED_SOURCE_FILE_NAMES[variant=normal]": "inner.swift",
@@ -243,12 +243,18 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 ]),
             ], buildPhases: [TestSourcesBuildPhase(["inner.swift", "inner.c"])]),
         ])
-        let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package]))
+        let support = TestPackageProject("Dependencies", groupTree: TestGroup("Sources", children: []), buildConfigurations: [configuration], targets: [
+            TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase([
+                TestBuildFile(.namedReference(name: "Vendor.objlib", fileTypeIdentifier: "compiled.object-library")),
+                TestBuildFile(.namedReference(name: "Linux.objlib", fileTypeIdentifier: "compiled.object-library"), platformFilters: [.init(platform: "linux")]),
+            ])),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package, support]))
         let parameters = BuildParameters(configuration: "Debug")
         let tool = BuildRequest.BuildTargetInfo(parameters: parameters, target: try #require(tester.workspace.target(named: "Tool")))
         let request = BuildRequest(parameters: parameters, buildTargets: [tool], dependencyScope: dependencyScope, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
         let fs = PseudoFS()
-        try fs.createDirectory(Path("/tmp/Test/Package/Vendor.objlib"), recursive: true)
+        try fs.createDirectory(Path("/tmp/Test/Dependencies/Vendor.objlib"), recursive: true)
         if dependencyScope == .buildRequest {
             let products = Path("/tmp/Test/Package/build/Debug")
             for name in ["Outer.objlib", "Inner.objlib", "Inner_debug.objlib"] {
@@ -268,8 +274,8 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                     #expect(arguments.filter { $0.hasSuffix("/Outer.objlib/args.resp") }.count == 1)
                     #expect(!arguments.contains { $0.contains("Missing.objlib") })
                     #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib/args.resp"))
-                    #expect(arguments.contains("@/tmp/Test/Package/Vendor.objlib/args.resp"))
-                    #expect(!arguments.contains { $0.contains("Linux.objlib") })
+                    #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp"))
+                    #expect(!arguments.contains { $0.contains("Linux.objlib") || $0.contains("Headers.objlib") })
                     task.checkCommandLineMatches([.anySequence, .suffix("/Inner\(suffix).objlib/args.resp"), .anySequence, "-lSupport", .anySequence])
                     #expect(arguments.filter { $0.contains("/Inner") && $0.hasSuffix(".objlib/args.resp") }.count == 1)
                     let modules = arguments.filter { $0.hasSuffix("/Inner.swiftmodule") }

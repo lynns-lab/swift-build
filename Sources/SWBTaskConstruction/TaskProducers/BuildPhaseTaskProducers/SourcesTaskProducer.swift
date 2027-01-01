@@ -370,46 +370,14 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         }
     }
 
-    private struct ObjectLibraryResolver: BuildFileResolution {
-        let context: TaskProducerContext
-        let settings: Settings
-        let filePathResolver: FilePathResolver
-        let producer: ConfiguredTarget
-
-        // A scoped request can read an existing library without scheduling its producer.
-        var configuredTarget: ConfiguredTarget? {
-            let plan = context.globalProductPlan
-            return plan.planRequest.buildGraph.allTargets.contains(plan.originalConfiguredTarget(for: producer)) ? producer : nil
-        }
-
-        var workspaceContext: WorkspaceContext { context.workspaceContext }
-        var platform: SWBCore.Platform? { settings.platform }
-        var globalTargetInfoProvider: any GlobalTargetInfoProvider { context.globalProductPlan }
-    }
-
-    private func objectLibraryProducer(for file: BuildFile, path: Path, owner: ObjectLibraryResolver?) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
-        // The graph retains linkage information for targets omitted by the build scope.
-        // Check the full path since basename matching can select an unrelated producer.
-        let plan = context.globalProductPlan
-        let path = path.normalize()
-        let target = plan.productPathsToProducingTargets[path] ?? (owner?.producer ?? context.configuredTarget).flatMap {
-            plan.planRequest.buildGraph.producingTarget(for: file.buildableItem, in: $0)?.target
-        }
-        guard let target else { return nil }
-        let settings = plan.getTargetSettings(target)
-        guard settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib",
-              let variant = settings.globalScope.evaluate(BuiltinMacros.BUILD_VARIANTS).first(where: { settings.objectLibraryPaths(for: $0).contains(path) }) else { return nil }
-        return (target, settings, variant)
-    }
-
     /// Computes and returns a list of libraries to include when linking.
     func computeLibraries(_ buildFilesContext: BuildFilesProcessingContext, _ scope: MacroEvaluationScope, allowSearchPaths: Bool) async -> (librarySpecifiers: [LinkerSpec.LibrarySpecifier], ssafDependencyInputs: [Path]) {
         guard let frameworksPhase = frameworksBuildPhase else { return ([], []) }
 
         // Compute the flattened list of build files after expanding package product targets.
-        let directFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
+        var buildFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
         // Expand dependencies in place so each object precedes the archives that resolve its symbols.
-        var buildFiles: [(BuildFile, ObjectLibraryResolver?)] = directFiles.reversed().map { ($0, nil) }
+        buildFiles.reverse()
         var visitedObjectLibraries = Set<Path>()
         var objectLibraryIndices = [Path: Int]()
 
@@ -464,7 +432,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     var product = (reference as? ProductReference)?.target as? StandardTarget
                     var explicitVariant: String?
                     var fileProducer: ConfiguredTarget?
-                    if product == nil, let match = objectLibraryProducer(for: buildFile, path: absolutePath, owner: owner) {
+                    if product == nil, let match = context.objectLibraryProducer(for: buildFile, path: absolutePath, owner: owner, filters: buildFilesContext) {
+                        if isPackageTargetWithoutProduct(match.target.target, in: context.workspaceContext, buildFilesContext: buildFilesContext) { continue }
                         product = match.target.target as? StandardTarget
                         fileProducer = match.target
                         settingsForRef = match.settings
@@ -489,9 +458,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                             let target = fileProducer ?? resolver.configuredTarget.flatMap {
                                 context.globalProductPlan.dependencies(of: $0).filter { $0.target === product }.only
                             } ?? ConfiguredTarget(parameters: settings.parameters, target: product)
-                            let library = ObjectLibraryResolver(context: context, settings: settings, filePathResolver: FilePathResolver(scope: slice), producer: target)
+                            let library = FrameworksPhaseResolver(context: context, settings: settings, filePathResolver: FilePathResolver(scope: slice), producer: target)
                             let dependencies = context.computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(slice), in: library)
-                            buildFiles.append(contentsOf: dependencies.reversed().lazy.map { ($0, library) })
+                            buildFiles.append(contentsOf: dependencies.reversed())
                         }
                     } else if objectLibraryIndices[absolutePath] != nil {
                         continue
@@ -501,7 +470,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
                     (_, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile, reference: reference, inVariant: variant)
                 }
-                if variantAware, reference != nil {
+                if variantAware {
                     warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                 }
             } catch WorkspaceErrors.missingPackageProduct(let packageName) {
