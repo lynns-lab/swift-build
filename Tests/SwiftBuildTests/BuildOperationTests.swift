@@ -1209,8 +1209,6 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
     func serviceCrashRecovery() async throws {
         try await withTemporaryDirectory { temporaryDirectory in
             let tmpDir = temporaryDirectory.path
-            let testSession = try await TestSWBSession(temporaryDirectory: temporaryDirectory)
-
             let srcroot = tmpDir.join("Test")
             let testTarget = TestExternalTarget("ExternalTarget")
             let testProject = TestProject(
@@ -1222,28 +1220,43 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                                               sourceRoot: srcroot,
                                               projects: [testProject])
 
-            try await testSession.sendPIF(testWorkspace)
-
-            do {
-                // Run a test build.
-                var request = SWBBuildRequest()
-                request.parameters = SWBBuildParameters()
-                request.parameters.action = "build"
-                request.parameters.configurationName = "Debug"
-                request.add(target: SWBConfiguredTarget(guid: "INVALID-GUID", parameters: nil))
-
-                await #expect(throws: (any Error).self) {
-                    try await testSession.session.createBuildOperation(request: request, delegate: TestBuildOperationDelegate())
+            try await withAsyncDeferrable { deferrable in
+                let testSession = try await TestSWBSession(temporaryDirectory: temporaryDirectory)
+                await deferrable.addBlock {
+                    await #expect(throws: Never.self) {
+                        try await testSession.close()
+                    }
                 }
+                try await testSession.sendPIF(testWorkspace)
+
+                do {
+                    // Run a test build.
+                    var request = SWBBuildRequest()
+                    request.parameters = SWBBuildParameters()
+                    request.parameters.action = "build"
+                    request.parameters.configurationName = "Debug"
+                    request.add(target: SWBConfiguredTarget(guid: "INVALID-GUID", parameters: nil))
+
+                    await #expect(throws: (any Error).self) {
+                        try await testSession.session.createBuildOperation(request: request, delegate: TestBuildOperationDelegate())
+                    }
+                }
+
+                let pending = try await testSession.session.createBuildOperationForBuildDescriptionOnly(request: SWBBuildRequest(), delegate: TestBuildOperationDelegate(), retainBuildDescription: true)
+                await testSession.service.terminate()
+                await pending.waitForCompletion()
+                await #expect(performing: {
+                    try await pending.start()
+                }, throws: { error in
+                    (error as? SwiftBuildError) == .requestError(description: "The Xcode build system has crashed. Build again to continue.")
+                })
+
+                await #expect(performing: {
+                    try await testSession.close()
+                }, throws: { error in
+                    error.localizedDescription == "The Xcode build system has crashed. Build again to continue."
+                })
             }
-
-            await testSession.service.terminate()
-
-            await #expect(performing: {
-                try await testSession.close()
-            }, throws: { error in
-                error.localizedDescription == "The Xcode build system has crashed. Build again to continue."
-            })
         }
     }
 

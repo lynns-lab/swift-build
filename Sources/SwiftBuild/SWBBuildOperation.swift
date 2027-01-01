@@ -87,15 +87,16 @@ public final class SWBBuildOperation: Sendable {
         //
         // Because the `handler` captures `self`, the build service's connection will maintain a strong reference to this build operation.
         // `channel` is closed when a `BuildOperationEnded` message is received, eliminating this reference and a potential retain cycle (rdar://84783647). Any communication which might continue after `BuildOperationEnded` is received (e.g. a cancellation response) must use a dedicated channel.
-        let channel = session.service.openChannel { (channel, message) in
+        if let error = session.connection.terminationError {
+            throw error
+        }
+        let channel = session.connection.openMessageChannel { (channel, message) in
             self.handleMessage(continuation: continuation, channel: channel, message: message)
         }
 
         // Send an asynchronous message to add the build request.  This will cause it to start running at any point.
-        let msg = try await session.service.send(request: CreateBuildRequest(sessionHandle: session.uid, responseChannel: channel, request: request.messagePayloadRepresentation, onlyCreateBuildDescription: onlyCreateBuildDescription, retainBuildDescription: retainBuildDescription))
+        let msg = try await session.connection.send(request: CreateBuildRequest(sessionHandle: session.uid, responseChannel: channel, request: request.messagePayloadRepresentation, onlyCreateBuildDescription: onlyCreateBuildDescription, retainBuildDescription: retainBuildDescription))
 
-        // At the moment, by setting this here we guarantee the client can never cause any communication with the SWBBuildOperation before the ID is set.
-        assert(state == .requested, "invalid state: \(state)")
         buildID = msg.id
     }
 
@@ -153,7 +154,7 @@ public final class SWBBuildOperation: Sendable {
                 state = .failed
             }
             continuation.yield(.init(message))
-            self.session?.service.closeChannel(channel)
+            self.session?.connection.close(channel: channel)
             continuation.finish()
             self.completion.signal()
         case let message as BuildOperationTargetStarted:
@@ -240,7 +241,7 @@ public final class SWBBuildOperation: Sendable {
             }
 
             continuation.yield(.buildCompleted(.init(result: .failed, metrics: nil)))
-            session?.service.closeChannel(channel)
+            session?.connection.close(channel: channel)
             continuation.finish()
             self.completion.signal()
 
@@ -257,17 +258,18 @@ public final class SWBBuildOperation: Sendable {
     ///
     /// - note: The build operation state is not guaranteed to have changed by the time this method returns. Once all events have been consumed from the async stream, the build operation is guaranteed to be in a terminal state.
     public func start() async throws -> AsyncStream<SwiftBuildMessage> {
-        assert(state == .requested, "Can only start unstarted builds")
-
         guard let session else {
             throw SwiftBuildError.requestError(description: "missing session reference")
+        }
+        if state != .requested {
+            throw session.connection.terminationError ?? SwiftBuildError.requestError(description: "Can only start unstarted builds")
         }
 
         guard let buildID else {
             throw SwiftBuildError.requestError(description: "unexpected message received before build ID.")
         }
 
-        _ = try await session.service.send(request: BuildStartRequest(sessionHandle: session.uid, id: buildID))
+        _ = try await session.connection.send(request: BuildStartRequest(sessionHandle: session.uid, id: buildID))
 
         await session.trackBuildOperation(self)
 
@@ -295,7 +297,7 @@ public final class SWBBuildOperation: Sendable {
                 _ = Task {
                     // Sending the cancellation message can fail if the session is no longer valid on the service side.
                     // Since cancellation is best-effort and may even do nothing depending on the state of the operation, we don't care to handle any potential failures.
-                    _ = try await session.service.send(request: message)
+                    _ = try await session.connection.send(request: message)
                 }
             }
         }

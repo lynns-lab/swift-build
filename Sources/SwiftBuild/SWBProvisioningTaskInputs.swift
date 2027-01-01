@@ -161,7 +161,7 @@ public struct SWBProvisioningTaskInputs: Sendable {
 /// The service is asking for provisioning task inputs for a configured target.
 @discardableResult func handle(message: GetProvisioningTaskInputsRequest, session: SWBBuildServiceSession, delegate: (any SWBPlanningOperationDelegate)?) async -> any Message {
     guard let delegate else {
-        return await session.service.send(ErrorResponse("No delegate for response."))
+        return await session.connection.send(ErrorResponse("No delegate for response."))
     }
 
     // Convert the source data from the request into a form that the client can access.
@@ -169,7 +169,7 @@ public struct SWBProvisioningTaskInputs: Sendable {
     do {
         sourceData = try SWBProvisioningTaskInputsSourceData(message.sourceData)
     } catch {
-        return await session.service.send(ErrorResponse(error.localizedDescription))
+        return await session.connection.send(ErrorResponse(error.localizedDescription))
     }
 
     // Ask the delegate to get the provisioning inputs and then we'll send them back to the service.
@@ -180,5 +180,5 @@ public struct SWBProvisioningTaskInputs: Sendable {
 
     // Marshal all of the results into the response and send it.
     let reply = ProvisioningTaskInputsResponse(sessionHandle: message.sessionHandle, planningOperationHandle: message.planningOperationHandle, configuredTargetHandle: message.configuredTargetHandle, identityHash: inputs.identityHash, identitySerialNumber: inputs.identitySerialNumber, identityName: inputs.identityName, profileName: inputs.profileName, profileUUID: inputs.profileUUID, profilePath: inputs.profilePath, designatedRequirements: inputs.designatedRequirements, signedEntitlements: signedEntitlements, simulatedEntitlements: simulatedEntitlements, appIdentifierPrefix: inputs.appIdentifierPrefix, teamIdentifierPrefix: inputs.teamIdentifierPrefix, isEnterpriseTeam: inputs.isEnterpriseTeam, useSigningTool: inputs.useSigningTool, signingToolKeyPath: inputs.signingToolKeyPath, signingToolKeyID: inputs.signingToolKeyID, signingToolKeyIssuerID: inputs.signingToolKeyIssuerID, keychainPath: inputs.keychainPath, errors: inputs.errors, warnings: inputs.warnings)
-    return await session.service.send(reply)
+    return await session.connection.send(reply)
 }

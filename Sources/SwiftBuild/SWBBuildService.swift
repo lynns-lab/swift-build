@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 public import Foundation
+import Synchronization
 
 import SWBProtocol
 import SWBUtil
@@ -45,7 +46,10 @@ public final class SWBBuildService: Sendable {
     private let connectionMode: SWBBuildServiceConnectionMode
     private let variant: SWBBuildServiceVariant
     private let serviceBundleURL: URL?
-    private var connection: SWBBuildServiceConnection
+    private let activeConnection: SWBMutex<SWBBuildServiceConnection>
+    private var connection: SWBBuildServiceConnection {
+        activeConnection.withLock { $0 }
+    }
 
     /// An opaque identifier representing the lifetime of the service's specific connection instance.
     var connectionUUID: Foundation.UUID {
@@ -71,7 +75,7 @@ public final class SWBBuildService: Sendable {
         self.variant = variant
         self.serviceBundleURL = serviceBundleURL
         let connection = try await SWBBuildServiceConnection(connectionMode: connectionMode, variant: variant, serviceBundleURL: serviceBundleURL)
-        self.connection = connection
+        self.activeConnection = .init(connection)
         connection.resume()
     }
 
@@ -88,7 +92,7 @@ public final class SWBBuildService: Sendable {
 
         let connection = try await SWBBuildServiceConnection(connectionMode: connectionMode, variant: variant, serviceBundleURL: serviceBundleURL)
         await self.connection.close()
-        self.connection = connection
+        activeConnection.withLock { $0 = connection }
         connection.resume()
     }
 
@@ -100,23 +104,8 @@ public final class SWBBuildService: Sendable {
         await connection.terminate()
     }
 
-    /// Sends a message returns its response.
-    /// - Returns: The reply message.
     internal func send(_ message: any Message) async -> any Message {
-        let serializer = MsgPackSerializer()
-        IPCMessage(message).serialize(to: serializer)
-        let contents = serializer.byteString.bytes.withUnsafeBytes(SWBDispatchData.init(bytes:))
-        let data = await self.connection.send(contents)
-
-        // Deserialize the message.
-        //
-        // FIXME: Shouldn't need to copy here.
-        let deserializer = MsgPackDeserializer(ByteString(data.bytes()))
-        do {
-            return try (deserializer.deserialize() as IPCMessage).message
-        } catch {
-            return ErrorResponse("Error decoding response to \(type(of: message)) message: \(error)")
-        }
+        await connection.send(message)
     }
 
     internal func send(_ message: any Message, onChannel channel: UInt64) {
@@ -129,45 +118,12 @@ public final class SWBBuildService: Sendable {
         }
     }
 
-    internal func openChannel() -> SWBChannel {
-        SWBChannel(service: self)
-    }
-
     internal func openChannel(handler block: @Sendable @escaping (UInt64, any Message) -> Void) -> UInt64 {
-        return self.connection.openChannel{ channel, data in
-            // Deserialize the message.
-            //
-            // FIXME: Shouldn't need to copy here.
-            let deserializer = MsgPackDeserializer(ByteString(data.bytes()))
-            do {
-                let wrapper: IPCMessage = try deserializer.deserialize()
-                block(channel, wrapper.message)
-            } catch {
-                block(channel, ErrorResponse("Error decoding response: \(error)"))
-            }
-        }
+        connection.openMessageChannel(handler: block)
     }
 
-    internal func openChannel(handler block: @Sendable @escaping (any Message) -> Void) -> UInt64 {
-        openChannel(handler: { (_, message) in block(message) })
-    }
-
-    internal func closeChannel(_ channel: UInt64) {
-        return self.connection.close(channel: channel)
-    }
-
-    /// Sends a message returns its response.
-    /// - Throws: If the reply message is not of the expected `ResponseMessage` type.
-    /// - Returns: The reply message.
     internal func send<R: RequestMessage>(request message: R) async throws -> R.ResponseMessage {
-        switch await send(message) {
-        case let message as R.ResponseMessage:
-            return message
-        case let message as ErrorResponse:
-            throw SwiftBuildError.requestError(description: message.description)
-        default:
-            throw SwiftBuildError.protocolError(description: "unexpected response")
-        }
+        try await connection.send(request: message)
     }
 
     public func checkAlive() async throws {
@@ -209,10 +165,11 @@ public final class SWBBuildService: Sendable {
     /// - returns: The new session.
     public func createSession(name: String, developerPath: String? = nil, resourceSearchPaths: [String], cachePath: String?, inferiorProductsPath: String?, environment: [String:String]?) async -> (Result<SWBBuildServiceSession, any Error>, [SwiftBuildMessage.DiagnosticInfo]) {
         do {
-            let response = try await send(request: CreateSessionRequest(name: name, developerPath: developerPath.map(Path.init), resourceSearchPaths: resourceSearchPaths.map(Path.init), cachePath: cachePath.map(Path.init), inferiorProductsPath: inferiorProductsPath.map(Path.init), environment: environment))
+            let connection = self.connection
+            let response = try await connection.send(request: CreateSessionRequest(name: name, developerPath: developerPath.map(Path.init), resourceSearchPaths: resourceSearchPaths.map(Path.init), cachePath: cachePath.map(Path.init), inferiorProductsPath: inferiorProductsPath.map(Path.init), environment: environment))
             let diagnostics = response.diagnostics.map { SwiftBuildMessage.DiagnosticInfo(.init($0, .global)) }
             if let sessionID = response.sessionID {
-                return (.success(SWBBuildServiceSession(name: name, uid: sessionID, service: self)), diagnostics)
+                return (.success(SWBBuildServiceSession(name: name, uid: sessionID, service: self, connection: connection)), diagnostics)
             } else {
                 return (.failure(SwiftBuildError.requestError(description: "Could not initialize build system")), diagnostics)
             }
@@ -223,10 +180,11 @@ public final class SWBBuildService: Sendable {
 
     public func createSession(name: String, swiftToolchainPath: String, resourceSearchPaths: [String], cachePath: String?, inferiorProductsPath: String?, environment: [String:String]?) async -> (Result<SWBBuildServiceSession, any Error>, [SwiftBuildMessage.DiagnosticInfo]) {
         do {
-            let response = try await send(request: CreateSessionRequest(name: name, developerPath: .swiftToolchain(Path(swiftToolchainPath)), resourceSearchPaths: resourceSearchPaths.map(Path.init), cachePath: cachePath.map(Path.init), inferiorProductsPath: inferiorProductsPath.map(Path.init), environment: environment))
+            let connection = self.connection
+            let response = try await connection.send(request: CreateSessionRequest(name: name, developerPath: .swiftToolchain(Path(swiftToolchainPath)), resourceSearchPaths: resourceSearchPaths.map(Path.init), cachePath: cachePath.map(Path.init), inferiorProductsPath: inferiorProductsPath.map(Path.init), environment: environment))
             let diagnostics = response.diagnostics.map { SwiftBuildMessage.DiagnosticInfo(.init($0, .global)) }
             if let sessionID = response.sessionID {
-                return (.success(SWBBuildServiceSession(name: name, uid: sessionID, service: self)), diagnostics)
+                return (.success(SWBBuildServiceSession(name: name, uid: sessionID, service: self, connection: connection)), diagnostics)
             } else {
                 return (.failure(SwiftBuildError.requestError(description: "Could not initialize build system")), diagnostics)
             }
@@ -318,5 +276,51 @@ public final class SWBBuildService: Sendable {
     @available(*, deprecated, message: "Use the method on SWBBuildServiceSession instead")
     public func buildTargetInfo(triple: String, swiftToolchainPath: String) async throws -> SWBBuildTargetInfo {
         try await SWBBuildTargetInfo(send(request: BuildTargetInfoRequest(developerPath: .swiftToolchain(Path(swiftToolchainPath)), triple: triple)))
+    }
+}
+
+// A restarted service can reuse session, build and channel IDs. Keep each build on the connection that created its session.
+extension SWBBuildServiceConnection {
+    func send(_ message: any Message) async -> any Message {
+        let serializer = MsgPackSerializer()
+        IPCMessage(message).serialize(to: serializer)
+        let contents = serializer.byteString.bytes.withUnsafeBytes(SWBDispatchData.init(bytes:))
+        let data = await send(contents)
+
+        // Deserialize the message.
+        //
+        // FIXME: Shouldn't need to copy here.
+        let deserializer = MsgPackDeserializer(ByteString(data.bytes()))
+        do {
+            return try (deserializer.deserialize() as IPCMessage).message
+        } catch {
+            return ErrorResponse("Error decoding response to \(type(of: message)) message: \(error)")
+        }
+    }
+
+    func send<R: RequestMessage>(request message: R) async throws -> R.ResponseMessage {
+        switch await send(message) {
+        case let message as R.ResponseMessage:
+            return message
+        case let message as ErrorResponse:
+            throw SwiftBuildError.requestError(description: message.description)
+        default:
+            throw SwiftBuildError.protocolError(description: "unexpected response")
+        }
+    }
+
+    func openMessageChannel(handler block: @Sendable @escaping (UInt64, any Message) -> Void) -> UInt64 {
+        return openChannel { channel, data in
+            // Deserialize the message.
+            //
+            // FIXME: Shouldn't need to copy here.
+            let deserializer = MsgPackDeserializer(ByteString(data.bytes()))
+            do {
+                let wrapper: IPCMessage = try deserializer.deserialize()
+                block(channel, wrapper.message)
+            } catch {
+                block(channel, ErrorResponse("Error decoding response: \(error)"))
+            }
+        }
     }
 }
