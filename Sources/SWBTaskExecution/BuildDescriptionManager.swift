@@ -87,11 +87,40 @@ package final class BuildDescriptionManager: Sendable {
     /// The number of cached build descriptions to retain on memory and in serialized form on disk.
     private let maxCacheSize: (inMemory: Int, onDisk: Int)
 
-    /// The in-memory cache of build descriptions.
-    private let inMemoryCachedBuildDescriptions: HeavyCache<BuildDescriptionSignature, BuildDescription>
+    /// Publish replacements to the cache and its retained entries together. A recursive search path
+    /// change, for example, can regenerate a description without changing its ID.
+    private struct MemoryCache {
+        let descriptions: HeavyCache<BuildDescriptionSignature, BuildDescription>
+        var retained: [BuildDescriptionSignature: (description: BuildDescription, count: UInt)] = [:]
 
-    /// Build descriptions explicitly retained by clients.
-    private let retainedBuildDescriptions: Registry<BuildDescriptionSignature, (BuildDescription, UInt)> = .init()
+        /// Index settings queries need the last workspace description even under memory pressure.
+        var lastIndexWorkspaceDescription: BuildDescription?
+
+        subscript(signature: BuildDescriptionSignature) -> BuildDescription? {
+            if let lastIndexWorkspaceDescription, lastIndexWorkspaceDescription.signature == signature {
+                return lastIndexWorkspaceDescription
+            }
+            return descriptions[signature] ?? retained[signature]?.description
+        }
+
+        mutating func retain(_ description: BuildDescription) {
+            retained[description.signature, default: (description, 0)].count += 1
+        }
+
+        mutating func store(_ description: BuildDescription, for request: BuildDescriptionRequest) {
+            let signature = description.signature
+            if request.isIndexWorkspaceDescription || lastIndexWorkspaceDescription?.signature == signature {
+                lastIndexWorkspaceDescription = description
+                descriptions[signature] = nil
+            } else {
+                descriptions[signature] = description
+            }
+            retained[signature]?.description = description
+            if request.retain { retain(description) }
+        }
+    }
+
+    private let memoryCache: SWBMutex<MemoryCache>
 
     /// The last build plan request. Used to generate a diff of the current plan for debugging purposes.
     private let lastBuildPlanRequest: SWBMutex<BuildPlanRequest?> = .init(nil)
@@ -100,15 +129,9 @@ package final class BuildDescriptionManager: Sendable {
     /// for debugging purposes.
     private let lastIndexBuildPlanRequest: SWBMutex<BuildPlanRequest?> = .init(nil)
 
-    /// The last workspace build description generated for the index arena.
-    ///
-    /// Separated from the regular cache as the index assumes that requests for build settings are fast once this is
-    /// loaded, so it shouldn't ever be removed.
-    private let lastIndexWorkspaceDescription: SWBMutex<BuildDescription?> = .init(nil)
-
     package init(fs: any FSProxy, buildDescriptionMemoryCacheEvictionPolicy: BuildDescriptionMemoryCacheEvictionPolicy, maxCacheSize: (inMemory: Int, onDisk: Int) = (4, 4)) {
         self.fs = fs
-        self.inMemoryCachedBuildDescriptions = withHeavyCacheGlobalState(isolated: buildDescriptionMemoryCacheEvictionPolicy == .never) {
+        let descriptions: HeavyCache<BuildDescriptionSignature, BuildDescription> = withHeavyCacheGlobalState(isolated: buildDescriptionMemoryCacheEvictionPolicy == .never) {
             HeavyCache(maximumSize: maxCacheSize.inMemory, evictionPolicy: {
                 switch buildDescriptionMemoryCacheEvictionPolicy {
                 case .never:
@@ -124,6 +147,7 @@ package final class BuildDescriptionManager: Sendable {
                 }
             }())
         }
+        self.memoryCache = .init(MemoryCache(descriptions: descriptions))
         self.maxCacheSize = maxCacheSize
     }
 
@@ -369,25 +393,6 @@ package final class BuildDescriptionManager: Sendable {
         }
     }
 
-    private func getCachedBuildDescription(request: BuildDescriptionRequest, signature: BuildDescriptionSignature, constructionDelegate: any BuildDescriptionConstructionDelegate) -> BuildDescription? {
-        var description: BuildDescription?
-        if let lastDescription = lastIndexWorkspaceDescription.withLock({ $0 }), lastDescription.signature == signature {
-            description = lastDescription
-        } else if let inMemoryDescription = inMemoryCachedBuildDescriptions[signature] {
-            description = inMemoryDescription
-        } else if let retainedDescription = retainedBuildDescriptions[signature] {
-            description = retainedDescription.0
-        } else {
-            description = nil
-        }
-
-        guard let description, description.isValidFor(request: request, managerFS: fs) else {
-            return nil
-        }
-
-        return description
-    }
-
     /// Returns a build description info struct for a particular workspace and request. This method is primarily intended for testing, as the struct contains information about whether a cached instance was used.
     package func getNewOrCachedBuildDescription(_ request: BuildDescriptionRequest, clientDelegate: any TaskPlanningClientDelegate, constructionDelegate: any BuildDescriptionConstructionDelegate, skipRecordingAccess: Bool = false) async throws -> BuildDescriptionRetrievalInfo? {
         BuildDescriptionManager.descriptionsRequested.increment()
@@ -410,16 +415,27 @@ package final class BuildDescriptionManager: Sendable {
         let buildDescription: BuildDescription
         let source: BuildDescriptionRetrievalSource
 
-        // Attempt to load from the in-memory cache
-        if let inMemoryDescription = getCachedBuildDescription(request: request, signature: signature, constructionDelegate: constructionDelegate) {
+        let cached = memoryCache.withLock { cache in
+            let description = cache[signature]
+            if let description, request.retain {
+                cache.retain(description)
+            }
+            return description
+        }
+        // File system validation must not block other cache lookups.
+        if let cached, cached.isValidFor(request: request, managerFS: fs) {
             constructionDelegate.updateProgress(statusMessage: request.workspaceContext.userPreferences.activityTextShorteningLevel == .full ? "Using in-memory description" : "Using build description from memory", showInLog: request.workspaceContext.userPreferences.enableDebugActivityLogs)
-            buildDescription = inMemoryDescription
+            buildDescription = cached
             source = .inMemoryCache
         } else {
+            if let cached, request.retain {
+                releaseBuildDescription(id: cached.ID)
+            }
             // No in-memory build description, attempt to load it from the on-disk cache, and fallback to building
             // otherwise.
+            let loaded: (buildDescription: BuildDescription, source: BuildDescriptionRetrievalSource)
             do {
-                (buildDescription, source) = try await constructionDelegate.withActivity(ruleInfo: "CreateBuildDescription", executionDescription: "Create build description", signature: signature, target: nil, parentActivity: nil) { activity in
+                loaded = try await constructionDelegate.withActivity(ruleInfo: "CreateBuildDescription", executionDescription: "Create build description", signature: signature, target: nil, parentActivity: nil) { activity in
                     return try await ActivityID.$buildDescriptionActivity.withValue(activity) {
                         return try await loadBuildDescription(request: request, signature: signature, onDiskPath: buildDescriptionPath, clientDelegate: clientDelegate, constructionDelegate: constructionDelegate, activity: activity)
                     }
@@ -430,14 +446,22 @@ package final class BuildDescriptionManager: Sendable {
 
             // Update in-memory cache (since we either loaded it off disk or created a new description).
             // Do this at elevated priority to ensure any cache evictions that insertion will perform are done promptly and don't delay other work.
-            await _Concurrency.Task(priority: .userInitiated) {
-                if request.isIndexWorkspaceDescription {
-                    lastIndexWorkspaceDescription.withLock {
-                        $0 = buildDescription
+            (buildDescription, source) = await _Concurrency.Task(priority: .userInitiated) {
+                var observed = cached
+                var selected = loaded
+                // If a load or regeneration raced with a replacement, validate the replacement outside the lock
+                // and publish only if it is still current. Use the same result for retention and the caller.
+                while let replacement = memoryCache.withLock({ cache -> BuildDescription? in
+                    if let current = cache[signature], current !== observed {
+                        return current
                     }
-                } else {
-                    inMemoryCachedBuildDescriptions[signature] = buildDescription
+                    cache.store(selected.buildDescription, for: request)
+                    return nil
+                }) {
+                    observed = replacement
+                    selected = replacement.isValidFor(request: request, managerFS: fs) ? (replacement, .inMemoryCache) : loaded
                 }
+                return selected
             }.value
         }
 
@@ -477,11 +501,7 @@ package final class BuildDescriptionManager: Sendable {
             }
         }
 
-        if request.retain {
-            retainedBuildDescriptions.update(signature, update: { ($0.0, $0.1 + 1) }, default: { (buildDescription, 0) })
-        }
-
-        return BuildDescriptionRetrievalInfo(buildDescription: buildDescription, source: source, inMemoryCacheSize: inMemoryCachedBuildDescriptions.count, onDiskCachePath: buildDescriptionPath)
+        return BuildDescriptionRetrievalInfo(buildDescription: buildDescription, source: source, inMemoryCacheSize: memoryCache.withLock { $0.descriptions.count }, onDiskCachePath: buildDescriptionPath)
     }
 
     /// Returns a build description for a particular workspace and request.
@@ -521,16 +541,11 @@ package final class BuildDescriptionManager: Sendable {
     }
 
     package func releaseBuildDescription(id: BuildDescriptionID) {
-        self.retainedBuildDescriptions.update(BuildDescriptionSignature.buildDescriptionSignature(id), update: {
-            let newCount = $0.1 - 1
-            if newCount == 0 {
-                return nil
-            } else {
-                return ($0.0, newCount)
-            }
-        }, default: {
-            nil
-        })
+        let signature = BuildDescriptionSignature.buildDescriptionSignature(id)
+        memoryCache.withLock { cache in
+            guard let entry = cache.retained[signature] else { return }
+            cache.retained[signature] = entry.count == 1 ? nil : (entry.description, entry.count - 1)
+        }
     }
 
     /// Returns the path in which the`XCBuildData` directory will live. That location is uses to cache build descriptions for a particular workspace and request, the manifest, and the `build.db` database for llbuild.

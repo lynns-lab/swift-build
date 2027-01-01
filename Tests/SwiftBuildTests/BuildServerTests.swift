@@ -573,8 +573,8 @@ fileprivate struct BuildServerTests: CoreBasedTests {
         }
     }
 
-    @Test(.requireSDKs(.host))
-    func pifUpdate() async throws {
+    @Test(.requireSDKs(.host), arguments: [true, false])
+    func pifUpdate(shutdown: Bool) async throws {
         try await withTemporaryDirectory { (temporaryDirectory: NamedTemporaryDirectory) in
             try await withAsyncDeferrable { deferrable in
                 let tmpDir = temporaryDirectory.path
@@ -626,11 +626,18 @@ fileprivate struct BuildServerTests: CoreBasedTests {
                     request.add(target: SWBConfiguredTarget(guid: target.guid))
                 }
                 request.parameters.activeRunDestination = .host
+                // Remove the serialized description as well as the ordinary cache before querying by ID.
+                var overrides = SWBSettingsTable()
+                overrides.set(value: tmpDir.str, for: "BUILD_DESCRIPTION_CACHE_DIR")
+                request.parameters.overrides.commandLine = overrides
                 try await testSession.sendPIF(workspace)
 
                 let connectionToServer = LocalConnection(receiverName: "server")
                 let connectionToClient = LocalConnection(receiverName: "client")
-                let buildServer = SWBBuildServer(session: testSession.session, buildRequest: request, connectionToClient: connectionToClient, exitHandler: { _ in })
+                let exitCode = SWBMutex<Int?>(nil)
+                let buildServer = SWBBuildServer(session: testSession.session, buildRequest: request, connectionToClient: connectionToClient) { code in
+                    exitCode.withLock { $0 = code }
+                }
                 let collectingMessageHandler = CollectingMessageHandler()
 
                 connectionToServer.start(handler: buildServer)
@@ -696,16 +703,32 @@ fileprivate struct BuildServerTests: CoreBasedTests {
                         )
                     ])
                 try await testSession.sendPIF(updatedWorkspace)
+                try await testSession.session.setUserPreferences(enableDebugActivityLogs: false, enableBuildDebugging: true, enableBuildSystemCaching: true, activityTextShorteningLevel: 0, usePerConfigurationBuildLocations: nil)
                 connectionToServer.send(OnWatchedFilesDidChangeNotification(changes: [
                     .init(uri: SWBBuildServer.sessionPIFURI, type: .changed)
                 ]))
                 _ = try await connectionToServer.send(WorkspaceWaitForBuildSystemUpdatesRequest())
 
+                try await localFS.removeDirectory(tmpDir.join("XCBuildData"))
+                try await testSession.service.clearAllCaches()
                 let updatedTargetsResponse = try await connectionToServer.send(WorkspaceBuildTargetsRequest())
                 #expect(updatedTargetsResponse.targets.map(\.displayName).sorted() == ["Target", "Target2"])
 
-                _ = try await connectionToServer.send(BuildShutdownRequest())
-                connectionToServer.send(OnBuildExitNotification())
+                // Shutdown must finish any queued workspace update before replying to the client.
+                func changeCount() -> Int {
+                    collectingMessageHandler.notifications.withLock { $0.filter { $0 is OnBuildTargetDidChangeNotification }.count }
+                }
+                let changes = changeCount()
+                await buildServer.handle(notification: OnWatchedFilesDidChangeNotification(changes: [
+                    .init(uri: SWBBuildServer.sessionPIFURI, type: .changed)
+                ]))
+                if shutdown {
+                    _ = try await connectionToServer.send(BuildShutdownRequest())
+                    #expect(changeCount() == changes + 1)
+                }
+                await buildServer.handle(notification: OnBuildExitNotification())
+                #expect(exitCode.withLock { $0 } == (shutdown ? 0 : 1))
+                #expect(changeCount() == changes + 1)
                 connectionToServer.close()
             }
         }

@@ -17,6 +17,7 @@ import SWBLibc
 import SWBUtil
 import SWBTaskConstruction
 
+import struct SWBProtocol.BuildDescriptionID
 import struct SWBProtocol.TargetDependencyRelationship
 
 import SWBTestSupport
@@ -323,8 +324,8 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
     }
 
     /// Check that build descriptions recompute based on recursive search path changes.
-    @Test(.requireSDKs(.host))
-    func recursiveSearchPathValidation() async throws {
+    @Test(.requireSDKs(.host), arguments: [false, true])
+    func recursiveSearchPathValidation(retain: Bool) async throws {
         try await withTemporaryDirectory { tmpDirPath in
             try await withAsyncDeferrable { deferrable in
                 let testWorkspace = TestWorkspace(
@@ -353,13 +354,31 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
                     ])
                 let workspace = try await testWorkspace.load(getCore())
 
-                // Use a shared manager.
-                let manager = BuildDescriptionManager(fs: PseudoFS(), buildDescriptionMemoryCacheEvictionPolicy: .never)
+                // Force ID lookups to use the retained copy after the regular cache evicts it.
+                let manager = BuildDescriptionManager(fs: PseudoFS(), buildDescriptionMemoryCacheEvictionPolicy: .never, maxCacheSize: (retain ? 0 : 4, 4))
+                var retainedID: BuildDescriptionID?
+                defer {
+                    if let retainedID { manager.releaseBuildDescription(id: retainedID) }
+                }
                 await deferrable.addBlock { await manager.waitForBuildDescriptionSerialization() }
 
                 func check(fs: any FSProxy, expected: [String], expectedSource: BuildDescriptionRetrievalSource) async throws {
                     let planRequest = try await self.planRequest(for: workspace, activeRunDestination: .macOS, fs: fs, includingTargets: { _ in true })
-                    let info = try await manager.getNewOrCachedBuildDescription(planRequest, clientDelegate: MockTestTaskPlanningClientDelegate(hostOS: planRequest.workspaceContext.core.hostOperatingSystem))!
+                    let request: BuildDescriptionManager.BuildDescriptionRequest
+                    if let retainedID, expectedSource == .inMemoryCache {
+                        request = .cachedOnly(retainedID, request: planRequest.buildRequest, buildRequestContext: planRequest.buildRequestContext, workspaceContext: planRequest.workspaceContext, retain: false)
+                    } else {
+                        request = .newOrCached(planRequest, bypassActualTasks: false, useSynchronousBuildDescriptionSerialization: true, retain: retain)
+                    }
+                    let clientDelegate = MockTestTaskPlanningClientDelegate(hostOS: planRequest.workspaceContext.core.hostOperatingSystem)
+                    let info = try #require(try await manager.getNewOrCachedBuildDescription(request, clientDelegate: clientDelegate, constructionDelegate: MockTestBuildDescriptionConstructionDelegate()))
+                    if retain, expectedSource == .new {
+                        if let previousID = retainedID {
+                            #expect(previousID == info.buildDescription.ID)
+                            manager.releaseBuildDescription(id: previousID)
+                        }
+                        retainedID = info.buildDescription.ID
+                    }
                     #expect(info.source == expectedSource)
 
                     let description = info.buildDescription
