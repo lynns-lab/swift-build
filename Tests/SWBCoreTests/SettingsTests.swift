@@ -5718,6 +5718,15 @@ import SWBTestSupport
         }
     }
 
+    @Test(.requireSDKs(.iOS), .requirePlatform("none"), .requirePlatform("none-macho"), arguments: ["none", "none-macho"])
+    func bareMetalSDKWithUnrelatedRunDestination(sdk: String) async throws {
+        try await testActiveRunDestination(.commandLineTool, extraBuildSettings: ["SDKROOT": sdk, "ARCHS": "armv7em"], runDestination: .iOS) { _, settings, scope in
+            #expect(settings.errors == [])
+            #expect(scope.evaluate(BuiltinMacros.PLATFORM_NAME) == sdk)
+            #expect(scope.evaluate(BuiltinMacros.SUPPORTED_PLATFORMS) == [sdk])
+        }
+    }
+
     @Test(.requireSDKs(.iOS))
     func activeRunDestination_Generic_iOS_Device() async throws {
         try await testActiveRunDestinationiOS(runDestination: RunDestinationInfo(platform: "iphoneos", sdk: "iphoneos", sdkVariant: nil, targetArchitecture: "arm64", supportedArchitectures: ["armv7", "arm64"], disableOnlyActiveArch: true)) { context, settings, scope throws in

@@ -21,7 +21,7 @@ import SWBTaskConstruction
 
 @Suite
 fileprivate struct BareMetalTaskConstructionTests: CoreBasedTests {
-    @Test(.requireSDKs(.host), .requirePlatform("none-macho"), arguments: ["none", "none-macho"])
+    @Test(.requireSDKs(.host), .requirePlatform("none"), .requirePlatform("none-macho"), arguments: ["none", "none-macho"])
     func bareMetalMachOSkipsAutolinkExtractAndDeadStripping(platform: String) async throws {
         let swiftCompilerPath = try await self.swiftCompilerPath
         let swiftVersion = try await self.swiftVersion

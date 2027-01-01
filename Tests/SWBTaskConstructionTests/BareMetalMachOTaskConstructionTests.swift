@@ -261,7 +261,7 @@ fileprivate struct BareMetalMachOTaskConstructionTests: CoreBasedTests {
 
         await tester.checkBuild(parameters, runDestination: nil, targetName: "Archive") { results in
             results.checkTask(.matchTargetName("Archive"), .matchRuleType("Libtool")) { task in
-                task.checkCommandLineMatches([.suffix("llvm-ar"), "rcs", .suffix("libArchive.a"), .suffix("Archive.LinkFileList"), .suffix("Support.objlib/args.resp")])
+                task.checkCommandLineMatches([.suffix("llvm-ar"), "rcs", .suffix("libArchive.a"), .suffix("Archive.LinkFileList"), .suffix(Path("Support.objlib").join("args.resp").str)])
             }
             results.checkNoDiagnostics()
         }

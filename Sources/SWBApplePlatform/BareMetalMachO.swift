@@ -32,8 +32,8 @@ struct BareMetalMachOPlatformExtension: PlatformInfoExtension {
                 "Name": .plString(bareMetalMachOPlatformName),
                 "Identifier": .plString(bareMetalMachOPlatformName),
                 "Description": .plString("Bare Metal (Mach-O)"),
-                "FamilyName": .plString("None"),
-                "FamilyIdentifier": .plString("none"),
+                "FamilyName": .plString("Bare Metal (Mach-O)"),
+                "FamilyIdentifier": .plString(bareMetalMachOPlatformName),
                 "IsDeploymentPlatform": .plString("YES"),
                 "DefaultProperties": .plDict([
                     "TESTABILITY_EXPORTS_GLOBAL_SYMBOLS": .plString("NO"),
