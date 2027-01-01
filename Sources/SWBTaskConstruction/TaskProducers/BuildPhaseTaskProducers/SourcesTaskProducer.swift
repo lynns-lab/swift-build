@@ -2211,7 +2211,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         }
 
         let moduleName = scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME)
-        let filePath = scope.evaluate(BuiltinMacros.DERIVED_SOURCES_DIR).join("test_anchor.swift")
+        let filePath = scope.testAnchorPath
         let content = "public func __test_anchor_\(moduleName)() {}"
 
         var tasks = [any PlannedTask]()
@@ -2550,7 +2550,7 @@ private extension Target {
     func usesSwift(context: TaskProducerContext, objectLibraryScope: MacroEvaluationScope?) -> Bool {
         guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
         if let scope = objectLibraryScope {
-            return scope.generatesTestSources || phase.containsSwiftSources(context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
+            return scope.generatesTestSources(BuildFilesProcessingContext(scope)) || phase.containsSwiftSources(context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
         }
         return phase.buildFiles.compactMap { try? context.resolveBuildFileReference($0).fileType }.filter { $0.conformsTo(context.getSpec("sourcecode.swift") as! FileTypeSpec) }.count > 0
     }

@@ -856,6 +856,11 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
             return false
         }
 
+        // Merging linked libraries produces a binary even with no object files in this variant.
+        if scope.evaluate(BuiltinMacros.MERGE_LINKED_LIBRARIES), scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("build") {
+            return true
+        }
+
         // If this target is generating a prelinked object file, then we assume it will produce a binary.
         // FIXME: This is nasty.  See SourcesTaskProducer.generateTasks() for handling of GENERATE_PRELINK_OBJECT_FILE.
         guard !scope.evaluate(BuiltinMacros.GENERATE_PRELINK_OBJECT_FILE) else {
@@ -1598,7 +1603,7 @@ extension TaskProducerContext {
     private func linkedLibrariesMayIntroduceExportedSymbols(scope: MacroEvaluationScope) -> Bool {
         let dylibFileType = lookupFileType(identifier: "compiled.mach-o.dylib")
         let frameworkFileType = lookupFileType(identifier: "wrapper.framework")
-        return computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(scope)).contains() { item in
+        return computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(scope), scope: scope).contains() { item in
             guard let resolvedBuildFileInfo = try? resolveBuildFileReference(item.file) else { return true }
             // FIXME: Depending on the contents, xcframeworks could be included here too.
             guard resolvedBuildFileInfo.fileType.conformsToAny([dylibFileType, frameworkFileType].compactMap({ $0 })) else { return true }
@@ -1609,7 +1614,7 @@ extension TaskProducerContext {
     // Object library directories hold only their own objects. Expand dependencies
     // in link order, even when a forwarding target has no objects for its variant.
     func linkInputs(_ filters: BuildFilesProcessingContext, scope: MacroEvaluationScope) -> [(file: BuildFile, owner: FrameworksPhaseResolver?, library: ObjectLibraryProduct?)] {
-        var pending = computeFlattenedFrameworksPhaseBuildFiles(filters)
+        var pending = computeFlattenedFrameworksPhaseBuildFiles(filters, scope: scope)
         pending.reverse()
         var visited = Set<Path>()
         var result: [(BuildFile, FrameworksPhaseResolver?, ObjectLibraryProduct?)] = []
@@ -1627,7 +1632,7 @@ extension TaskProducerContext {
                 }
                 guard visited.insert(library.path).inserted else { continue }
                 let libraryFilters = BuildFilesProcessingContext(library.scope)
-                let dependencies = computeFlattenedFrameworksPhaseBuildFiles(libraryFilters, in: library.resolver)
+                let dependencies = computeFlattenedFrameworksPhaseBuildFiles(libraryFilters, scope: library.scope, in: library.resolver)
                 if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib" {
                     pending.append(contentsOf: dependencies.reversed())
                 }
@@ -1707,7 +1712,7 @@ extension TaskProducerContext {
     }
 
     /// Compute the flattened list of build files from the frameworks build phase after expanding package product targets.
-    private func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, in owner: FrameworksPhaseResolver? = nil) -> [FrameworksPhaseInput] {
+    private func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, scope: MacroEvaluationScope, in owner: FrameworksPhaseResolver? = nil) -> [FrameworksPhaseInput] {
         let root: any BuildFileResolution = owner ?? self
         guard let rootTarget = root.settings.target as? BuildPhaseTarget, let frameworksPhase = rootTarget.frameworksBuildPhase else { return [] }
 
@@ -1727,12 +1732,23 @@ extension TaskProducerContext {
 
             // Add entries for each item, if it is either unique or it is the top-level phase.
             let isTopLevel = phase === frameworksPhase
+            lazy var packageSettings = root.settingsForProductReferenceTarget(target, parameters: root.settings.parameters)
+            lazy var packageScope: MacroEvaluationScope = {
+                var result = packageSettings.globalScope
+                for condition in [BuiltinMacros.variantCondition, BuiltinMacros.archCondition, BuiltinMacros.normalizedUnversionedTripleCondition] {
+                    if let value = scope.values(for: condition)?.first {
+                        result = result.subscope(binding: condition, to: value)
+                    }
+                }
+                return result
+            }()
+            lazy var packageFilters = BuildFilesProcessingContext(packageScope)
             lazy var packageOwner: FrameworksPhaseResolver = {
-                let settings = root.settingsForProductReferenceTarget(target, parameters: root.settings.parameters)
+                let settings = packageSettings
                 let producer = root.configuredTarget.flatMap {
                     globalProductPlan.dependencies(of: $0).filter { $0.target === target }.only
                 } ?? ConfiguredTarget(parameters: settings.parameters, target: target)
-                return FrameworksPhaseResolver(context: self, settings: settings, filePathResolver: settings.makeFilePathResolver(cacheResults: true), producer: producer)
+                return FrameworksPhaseResolver(context: self, settings: settings, filePathResolver: FilePathResolver(scope: packageScope), producer: producer)
             }()
             for buildFile in phase.buildFiles {
                 // If this is a package producer reference, visit it recursively.
@@ -1758,7 +1774,7 @@ extension TaskProducerContext {
                 let inputPath = path ?? resolver.namedObjectLibraryPath(buildFile)
                 let objectPath = isObjectLibrary ? inputPath : nil
                 if let path = inputPath {
-                    let buildFilesContext = isObjectLibrary && !isTopLevel ? BuildFilesProcessingContext(packageOwner.settings.globalScope) : buildFilesContext
+                    let buildFilesContext = isObjectLibrary && !isTopLevel ? packageFilters : buildFilesContext
                     // A file is excluded if it is in the exclusion list and not in the inclusion list.
                     if case let .excluded(exclusionReason) = buildFilesContext.filterState(of: path, platformFilters: buildFile.platformFilters, buildConfigurationFilters: buildFile.buildConfigurationFilters) {
                         emitFileExclusionDiagnostic(exclusionReason, buildFilesContext, path, buildFile.platformFilters, buildFile.buildConfigurationFilters, resolver.configuredTarget.map { configuredTarget in .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: configuredTarget.target.guid) } ?? nil)
@@ -1812,8 +1828,13 @@ extension TaskProducerContext {
 private typealias FrameworksPhaseInput = (file: BuildFile, owner: FrameworksPhaseResolver?, objectPath: Path?)
 
 extension MacroEvaluationScope {
-    var generatesTestSources: Bool {
-        evaluate(BuiltinMacros.GENERATE_TEST_ANCHOR) || evaluate(BuiltinMacros.GENERATE_TEST_ENTRY_POINT)
+    var testAnchorPath: Path {
+        evaluate(BuiltinMacros.DERIVED_SOURCES_DIR).join("test_anchor.swift")
+    }
+
+    func generatesTestSources(_ filters: BuildFilesProcessingContext) -> Bool {
+        (evaluate(BuiltinMacros.GENERATE_TEST_ANCHOR) && !filters.isExcluded(testAnchorPath, platformFilters: [], buildConfigurationFilters: []))
+            || (evaluate(BuiltinMacros.GENERATE_TEST_ENTRY_POINT) && !filters.isExcluded(evaluate(BuiltinMacros.GENERATED_TEST_ENTRY_POINT_PATH), platformFilters: [], buildConfigurationFilters: []))
     }
 }
 
@@ -1825,7 +1846,18 @@ struct ObjectLibraryProduct {
     let usesFallback: Bool
 
     fileprivate func hasObjectInputs(_ filters: BuildFilesProcessingContext, dependencies: [FrameworksPhaseInput]) -> Bool {
-        guard let target = resolver.producer.target as? StandardTarget, let sources = target.sourcesBuildPhase else { return false }
+        guard let target = resolver.producer.target as? StandardTarget else { return false }
+        // A script or copy phase can install the product without compiling sources.
+        if target.buildPhases.contains(where: { phase in
+            if let script = phase as? ShellScriptBuildPhase {
+                return !script.outputFileListPaths.isEmpty || script.outputFilePaths.contains { output in
+                    let destination = resolver.settings.project?.sourceRoot.join(resolver.settings.globalScope.evaluate(output)).normalize()
+                    return destination == path || destination == path.join("args.resp")
+                }
+            }
+            return phase is CopyFilesBuildPhase && target.sourcesBuildPhase == nil
+        }) { return true }
+        guard let sources = target.sourcesBuildPhase else { return false }
         return scope.evaluate(BuiltinMacros.GENERATE_PRELINK_OBJECT_FILE)
             || resolver.hasObjectProducingSources(sources, scope: scope, filters: filters)
             || dependencies.contains { resolver.linkedFileType($0.file)?.conformsTo(identifier: "compiled.mach-o.objfile") == true }
@@ -1862,7 +1894,7 @@ extension BuildFileResolution {
             guard let input = try? resolveBuildFileReference(file) else { return false }
             // AppleScript doesn't produce object files, even transitively.
             return input.fileType.identifier != "sourcecode.applescript" && !filters.isExcluded(input.absolutePath, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters)
-        } || scope.generatesTestSources || scope.generatesAppleGenericVersioningFile(filters) || scope.generatesKernelExtensionModuleInfoFile(filters, settings, sources)
+        } || scope.generatesTestSources(filters) || scope.generatesAppleGenericVersioningFile(filters) || scope.generatesKernelExtensionModuleInfoFile(filters, settings, sources)
     }
 
     func namedObjectLibraryPath(_ file: BuildFile) -> Path? {

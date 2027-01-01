@@ -211,6 +211,7 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
             "GCC_GENERATE_DEBUGGING_SYMBOLS": "YES",
             "INVOKE_SSAF": "YES",
             "EXTRACT_SUMMARIES": "CallGraph",
+            "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "Vendor.objlib test_anchor.swift",
         ]
         let configuration = TestBuildConfiguration("Debug", buildSettings: settings)
         let project = TestProject("App", groupTree: TestGroup("Sources", children: [
@@ -221,7 +222,12 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 TestSourcesBuildPhase(["main.c"]),
                 TestFrameworksBuildPhase([TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Development/Outer.objlib", fileTypeIdentifier: "compiled.object-library")), "libSupport.a", TestBuildFile(.file("Inner.objlib")), TestBuildFile(.target("Support"))]),
             ], dependencies: ["Outer", "Support"]),
-            TestStandardTarget("Selective", type: .commandLineTool, buildPhases: [
+            TestStandardTarget("Merged", type: .dynamicLibrary, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["MERGE_LINKED_LIBRARIES": "YES", "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "main.c"]),
+            ], buildPhases: [TestSourcesBuildPhase(["main.c"])]),
+            TestStandardTarget("Selective", type: .commandLineTool, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["DEPLOYMENT_LOCATION": "YES"]),
+            ], buildPhases: [
                 TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Filtered"))]),
             ], dependencies: ["Filtered"]),
         ])
@@ -236,10 +242,15 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 TestFrameworksBuildPhase([
                     TestBuildFile(.target("Inner")), "Prebuilt.objlib",
                     TestBuildFile(.target("Relay")), TestBuildFile(.target("Prelinked")),
-                    TestBuildFile(.target("Named")), TestBuildFile(.target("Generated")),
+                    TestBuildFile(.target("Named")), TestBuildFile(.target("Generated")), TestBuildFile(.target("Scripted")),
                     TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Development/Headers.objlib", fileTypeIdentifier: "compiled.object-library")),
                 ]),
-            ], dependencies: ["Inner", TestTargetDependency("Headers", buildConfigurationFilters: [.init(buildConfiguration: "Debug")]), "Relay", "Prelinked", "Named", "Generated"]),
+            ], dependencies: ["Inner", TestTargetDependency("Headers", buildConfigurationFilters: [.init(buildConfiguration: "Debug")]), "Relay", "Prelinked", "Named", "Generated", "Scripted"]),
+            TestStandardTarget("Scripted", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO"]),
+            ], buildPhases: [
+                TestShellScriptBuildPhase(name: "Install Objects", originalObjectID: "InstallObjects", contents: "cp -R Prebuilt.objlib \"$SCRIPT_OUTPUT_FILE_0\"; cp -R Prebuilt.objlib \"$SCRIPT_OUTPUT_FILE_1\"", outputs: ["$(TARGET_BUILD_DIR)/Scripted.objlib", "$(TARGET_BUILD_DIR)/Scripted_debug.objlib"]),
+            ]),
             TestStandardTarget("Named", type: .objectLibrary, buildConfigurations: [
                 TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO"]),
             ], buildPhases: [TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.namedReference(name: "/tmp/Test/input.o", fileTypeIdentifier: "compiled.mach-o.objfile"))])]),
@@ -271,7 +282,7 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         ])
         let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package, support]))
         let parameters = BuildParameters(configuration: "Development")
-        let targets = try ["Tool", "Selective"].map { name in
+        let targets = try ["Tool", "Selective", "Merged"].map { name in
             BuildRequest.BuildTargetInfo(parameters: parameters, target: try #require(tester.workspace.target(named: name)))
         }
         let request = BuildRequest(parameters: parameters, buildTargets: targets, dependencyScope: dependencyScope, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
@@ -280,7 +291,7 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         try fs.write(Path("/tmp/Test/input.o"), contents: "")
         if dependencyScope == .buildRequest {
             let products = Path("/tmp/Test/Package/build/Development")
-            for name in ["Outer.objlib", "Inner.objlib", "Inner_debug.objlib", "Filtered_debug.objlib", "Prelinked.objlib", "Prelinked_debug.objlib", "Named.objlib", "Named_debug.objlib", "Generated.objlib", "Generated_debug.objlib"] {
+            for name in ["Outer.objlib", "Inner.objlib", "Inner_debug.objlib", "Filtered_debug.objlib", "Prelinked.objlib", "Prelinked_debug.objlib", "Named.objlib", "Named_debug.objlib", "Generated.objlib", "Scripted.objlib", "Scripted_debug.objlib"] {
                 try fs.createDirectory(products.join(name), recursive: true)
             }
             for name in ["Outer.objlib", "Inner_debug.objlib"] {
@@ -290,6 +301,10 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         await tester.checkBuild(runDestination: .macOS, buildRequest: request, fs: fs) { results in
             results.checkWarning(.contains("static-library dependency 'Outer' does not build that variant"))
             results.checkNoDiagnostics()
+            results.checkTaskExists(.matchTargetName("Merged"), .matchRuleType("Ld"), .matchRuleItem("debug"))
+            results.checkTaskExists(.matchTargetName("Merged"), .matchRuleType("RegisterExecutionPolicyException"), .matchRuleItemBasename("Merged_debug.dylib"))
+            results.checkNoTask(.matchTargetName("Selective"), .matchRuleType("SymLink"), .matchRuleItemBasename("Selective"))
+            results.checkTaskExists(.matchTargetName("Selective"), .matchRuleType("SymLink"), .matchRuleItemBasename("Selective_debug"))
             results.checkNoTask(.matchTargetName("Selective"), .matchRuleType("Ld"), .matchRuleItem("normal"))
             results.checkTaskExists(.matchTargetName("Selective"), .matchRuleType("Ld"), .matchRuleItem("debug"))
             results.checkNoTask(.matchTargetName("Selective"), .matchRuleType("RegisterExecutionPolicyException"), .matchRuleItemBasename("Selective"))
@@ -301,11 +316,14 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                     if variant == "debug" {
                         expected.append("Filtered_debug.objlib")
                     }
-                    expected += ["Prelinked\(suffix).objlib", "Named\(suffix).objlib", "Generated\(suffix).objlib", "Vendor.objlib"]
+                    expected += ["Prelinked\(suffix).objlib", "Named\(suffix).objlib"]
+                    if variant == "normal" { expected.append("Generated.objlib") }
+                    expected.append("Scripted\(suffix).objlib")
+                    if variant == "normal" { expected.append("Vendor.objlib") }
                     let libraries = arguments.filter { $0.hasSuffix(".objlib/args.resp") }.map { Path($0).dirname.basename }
                     #expect(libraries == expected)
                     #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib/args.resp"))
-                    #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp"))
+                    #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp") == (variant == "normal"))
                     task.checkCommandLineMatches([.anySequence, .suffix("/Inner\(suffix).objlib/args.resp"), .anySequence, "-lSupport", .anySequence])
                     let modules = arguments.filter { $0.hasSuffix("/Inner.swiftmodule") }
                     if variant == "debug" {

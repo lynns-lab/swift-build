@@ -264,6 +264,7 @@ private extension StandaloneExecutableProductTypeSpec
         let scope = scope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
 
         let context = producer.context
+        guard context.willProduceBinary(scope) else { return }
         // FIXME: This is in essence the same logic as for wrapped products except for using EXECUTABLE_PATH, just diverged to handle each variant.  We should reconcile, maybe by introducing a generic notion for "why" this is different.
         let targetWrapper = scope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(scope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
         let builtWrapper = scope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(scope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
