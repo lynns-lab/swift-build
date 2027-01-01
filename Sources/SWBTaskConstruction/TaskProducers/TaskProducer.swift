@@ -891,8 +891,8 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
         // Check if there are any object files or package products in the framework build phase.
         if let frameworkBuildPhase = target.frameworksBuildPhase {
             let containsObjectFile = frameworkBuildPhase.buildFiles.contains {
-                if case .namedReference(_, let identifier) = $0.buildableItem {
-                    return lookupFileType(identifier: identifier)?.conformsTo(identifier: "compiled.object-library") == true
+                if let path = namedObjectLibraryPath($0) {
+                    return !context.isExcluded(path, platformFilters: $0.platformFilters, buildConfigurationFilters: $0.buildConfigurationFilters)
                 }
                 guard let buildFile = try? resolveBuildFileReference($0), !context.isExcluded(buildFile.absolutePath, platformFilters: $0.platformFilters, buildConfigurationFilters: $0.buildConfigurationFilters) else {
                     return false
@@ -1675,10 +1675,10 @@ extension TaskProducerContext {
                 }
 
                 // Resolve the reference to get its path, but then skip it if it should be excluded.
-                if let resolvedBuildFileInfo = try? resolver.resolveBuildFileReference(buildFile) {
+                if let path = (try? resolver.resolveBuildFileReference(buildFile).absolutePath) ?? resolver.namedObjectLibraryPath(buildFile) {
                     // A file is excluded if it is in the exclusion list and not in the inclusion list.
-                    if case let .excluded(exclusionReason) = buildFilesContext.filterState(of: resolvedBuildFileInfo.absolutePath, platformFilters: buildFile.platformFilters, buildConfigurationFilters: buildFile.buildConfigurationFilters) {
-                        emitFileExclusionDiagnostic(exclusionReason, buildFilesContext, resolvedBuildFileInfo.absolutePath, buildFile.platformFilters, buildFile.buildConfigurationFilters, resolver.configuredTarget.map { configuredTarget in .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: configuredTarget.target.guid) } ?? nil)
+                    if case let .excluded(exclusionReason) = buildFilesContext.filterState(of: path, platformFilters: buildFile.platformFilters, buildConfigurationFilters: buildFile.buildConfigurationFilters) {
+                        emitFileExclusionDiagnostic(exclusionReason, buildFilesContext, path, buildFile.platformFilters, buildFile.buildConfigurationFilters, resolver.configuredTarget.map { configuredTarget in .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: configuredTarget.target.guid) } ?? nil)
                         continue
                     }
                 }
@@ -1723,6 +1723,15 @@ extension TaskProducerContext {
         visit(frameworksPhase)
 
         return result
+    }
+}
+
+extension BuildFileResolution {
+    func namedObjectLibraryPath(_ file: BuildFile) -> Path? {
+        guard case .namedReference(let name, let identifier) = file.buildableItem,
+              lookupFileType(identifier: identifier)?.conformsTo(identifier: "compiled.object-library") == true else { return nil }
+        let directory = settings.project?.sourceRoot ?? workspaceContext.workspace.path.dirname
+        return directory.join(name).normalize()
     }
 }
 

@@ -374,11 +374,32 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         let context: TaskProducerContext
         let settings: Settings
         let filePathResolver: FilePathResolver
-        let configuredTarget: ConfiguredTarget?
+        let producer: ConfiguredTarget
+
+        // A scoped request can read an existing library without scheduling its producer.
+        var configuredTarget: ConfiguredTarget? {
+            let plan = context.globalProductPlan
+            return plan.planRequest.buildGraph.allTargets.contains(plan.originalConfiguredTarget(for: producer)) ? producer : nil
+        }
 
         var workspaceContext: WorkspaceContext { context.workspaceContext }
         var platform: SWBCore.Platform? { settings.platform }
         var globalTargetInfoProvider: any GlobalTargetInfoProvider { context.globalProductPlan }
+    }
+
+    private func objectLibraryProducer(for file: BuildFile, path: Path, owner: ObjectLibraryResolver?) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
+        // The graph retains linkage information for targets omitted by the build scope.
+        // Check the full path since basename matching can select an unrelated producer.
+        let plan = context.globalProductPlan
+        let path = path.normalize()
+        let target = plan.productPathsToProducingTargets[path] ?? (owner?.producer ?? context.configuredTarget).flatMap {
+            plan.planRequest.buildGraph.producingTarget(for: file.buildableItem, in: $0)?.target
+        }
+        guard let target else { return nil }
+        let settings = plan.getTargetSettings(target)
+        guard settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib",
+              let variant = settings.globalScope.evaluate(BuiltinMacros.BUILD_VARIANTS).first(where: { settings.objectLibraryPaths(for: $0).contains(path) }) else { return nil }
+        return (target, settings, variant)
     }
 
     /// Computes and returns a list of libraries to include when linking.
@@ -426,7 +447,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 case .namedReference(let name, let fileTypeIdentifier):
                     reference = nil
                     settingsForRef = nil
-                    absolutePath = Path(name) // This path isn't actually absolute, but `LinkerSpec.LibrarySpecifier` supports that case.
+                    absolutePath = resolver.namedObjectLibraryPath(buildFile) ?? Path(name)
                     if let type = context.lookupFileType(identifier: fileTypeIdentifier) {
                         fileType = type
                     } else {
@@ -440,41 +461,35 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
                 let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
                 if isObjectLibrary {
-                    // A file reference through BUILT_PRODUCTS_DIR can name the same library as a
-                    // product reference, including through a deployment-location symlink.
                     var product = (reference as? ProductReference)?.target as? StandardTarget
-                    if product == nil, let target = context.globalProductPlan.productPathsToProducingTargets[absolutePath.normalize()] {
-                        let settings = context.globalProductPlan.getTargetSettings(target)
-                        if settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" {
-                            product = target.target as? StandardTarget
-                            settingsForRef = settings
-                        }
+                    var explicitVariant: String?
+                    var fileProducer: ConfiguredTarget?
+                    if product == nil, let match = objectLibraryProducer(for: buildFile, path: absolutePath, owner: owner) {
+                        product = match.target.target as? StandardTarget
+                        fileProducer = match.target
+                        settingsForRef = match.settings
+                        explicitVariant = match.variant == "normal" ? nil : match.variant
                     }
                     if let product, let settings = settingsForRef {
                         libraryItem = .targetProduct(guid: product.guid)
                         let producer = settings.globalScope
                         let requested = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
-                        let variant = variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal"
+                        let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
                         let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
-                        let directory = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR)
-                        absolutePath = directory.join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+                        absolutePath = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
                         guard visitedObjectLibraries.insert(absolutePath).inserted else { continue }
-                        let normal = producer.subscope(binding: BuiltinMacros.variantCondition, to: "normal")
-                        objectLibraryAliases.append(directory.join(normal.evaluate(BuiltinMacros.EXECUTABLE_PATH)))
-                        if producer.evaluate(BuiltinMacros.DEPLOYMENT_LOCATION), !producer.evaluate(BuiltinMacros.DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS) {
-                            let products = producer.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR)
-                            objectLibraryAliases.append(products.join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH)))
-                            objectLibraryAliases.append(products.join(normal.evaluate(BuiltinMacros.EXECUTABLE_PATH)))
+                        objectLibraryAliases = settings.objectLibraryPaths(for: variant)
+                        if variant != "normal" && explicitVariant == nil {
+                            objectLibraryAliases += settings.objectLibraryPaths(for: "normal")
                         }
                         let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
                         objectLibraryScope = slice
 
-                        // A scoped build may omit the producer. Only query the graph for targets in it.
                         if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib", product.frameworksBuildPhase != nil {
-                            let target = resolver.configuredTarget.flatMap {
+                            let target = fileProducer ?? resolver.configuredTarget.flatMap {
                                 context.globalProductPlan.dependencies(of: $0).filter { $0.target === product }.only
-                            }
-                            let library = ObjectLibraryResolver(context: context, settings: settings, filePathResolver: FilePathResolver(scope: slice), configuredTarget: target)
+                            } ?? ConfiguredTarget(parameters: settings.parameters, target: product)
+                            let library = ObjectLibraryResolver(context: context, settings: settings, filePathResolver: FilePathResolver(scope: slice), producer: target)
                             let dependencies = context.computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(slice), in: library)
                             buildFiles.append(contentsOf: dependencies.reversed().lazy.map { ($0, library) })
                         }

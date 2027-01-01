@@ -25,6 +25,18 @@ package protocol GlobalProductPlanDelegate: CoreClientTargetDiagnosticProducingD
     func updateProgress(statusMessage: String, showInLog: Bool)
 }
 
+extension Settings {
+    func objectLibraryPaths(for variant: String) -> [Path] {
+        let scope = globalScope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
+        let name = scope.evaluate(BuiltinMacros.EXECUTABLE_PATH)
+        let product = globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(name).normalize()
+        if globalScope.evaluate(BuiltinMacros.DEPLOYMENT_LOCATION), !globalScope.evaluate(BuiltinMacros.DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS) {
+            return [product, scope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(name).normalize()]
+        }
+        return [product]
+    }
+}
+
 /// Information on the global build plan.
 ///
 /// This class encapsulates the information on the global product plan which is made available to each individual product to use during planning.
@@ -920,12 +932,16 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
 
             // Record the target's products using both TARGET_BUILD_DIR and BUILT_PRODUCTS_DIR.
             if let standardTarget = configuredTarget.target as? SWBCore.StandardTarget {
-                // The same SwiftPM target may produce a .o or an object library depending on the platform.
-                let name = settings.productType?.conformsTo(identifier: "org.swift.product-type.library.object") == true
-                    ? settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_PATH).str
-                    : standardTarget.productReference.name
-                productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(name).normalize()] = configuredTarget
-                productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(name).normalize()] = configuredTarget
+                if settings.productType?.conformsTo(identifier: "org.swift.product-type.library.object") == true {
+                    for variant in settings.globalScope.evaluate(BuiltinMacros.BUILD_VARIANTS) {
+                        for path in settings.objectLibraryPaths(for: variant) {
+                            productPathsToProducingTargets[path] = configuredTarget
+                        }
+                    }
+                } else {
+                    productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(standardTarget.productReference.name).normalize()] = configuredTarget
+                    productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(standardTarget.productReference.name).normalize()] = configuredTarget
+                }
             }
         }
         return productPathsToProducingTargets
