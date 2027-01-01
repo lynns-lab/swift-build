@@ -836,6 +836,61 @@ import SWBTestSupport
                        expectedExcludedFileNames: [Path.root.join("tmp/Workspace/aProject/AppTarget/Preview Resources/*").str])
     }
 
+    @Test(.requireSDKs(.macOS))
+    func projectXcconfigBoundToSDKOnce() async throws {
+        let files: [Path: String] = [
+            .root.join("tmp/Workspace/aProject/Test.xcconfig"): "XCCONFIG_SDK_SETTING[sdk=macosx*] = mac\nXCCONFIG_SDK_SETTING[sdk=iphoneos*] = ios\n"
+        ]
+        let testWorkspace = try await TestWorkspace("Workspace",
+                                                    projects: [
+                                                        TestProject("aProject",
+                                                                    groupTree: TestGroup("SomeFiles", children: [TestFile("Test.xcconfig")]),
+                                                                    buildConfigurations: [TestBuildConfiguration("Debug", baseConfig: "Test.xcconfig", buildSettings: ["SDKROOT": "macosx"])],
+                                                                    targets: ["A", "B"].map { TestAggregateTarget($0, buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: [:])]) })]).load(getCore())
+        let context = try await contextForTestData(testWorkspace, files: files)
+        let buildRequestContext = BuildRequestContext(workspaceContext: context)
+        let testProject = context.workspace.projects[0]
+        let parameters = BuildParameters(action: .build, configuration: "Debug")
+        let settings = testProject.targets.map { Settings(workspaceContext: context, buildRequestContext: buildRequestContext, parameters: parameters, project: testProject, target: $0) }
+        #expect(settings.allSatisfy { $0.errors.isEmpty })
+        let macro = try #require(context.workspace.userNamespace.lookupMacroDeclaration("XCCONFIG_SDK_SETTING"))
+        let assignments = try settings.map { try #require($0.tableForTesting.lookupMacro(macro)) }
+        #expect(assignments.map { $0.expression.stringRep } == ["mac", "mac"])
+        #expect(assignments.allSatisfy { $0.conditions == nil && $0.next == nil })
+        #expect(assignments[0] === assignments[1])
+    }
+
+    @Test(.requireSDKs(.macOS))
+    func xcconfigBindingsRespectSDKFallbackNames() async throws {
+        let core = try await getCore()
+        let builtin = try #require(try core.sdkRegistry.lookup("macosx"))
+        try await withTemporaryDirectory { sdks in
+            try await writeSDK(name: "Override.sdk", parentDir: sdks, settings: [
+                "CanonicalName": .plString(builtin.canonicalName),
+                "IsBaseSDK": "YES",
+                "DefaultProperties": ["PLATFORM_NAME": "macosx"],
+                "PropertyConditionFallbackNames": ["custom"],
+            ])
+            let workspace = try TestWorkspace("Workspace", projects: [
+                TestProject("aProject", groupTree: TestGroup("Sources", children: [TestFile("Test.xcconfig")]),
+                            buildConfigurations: [TestBuildConfiguration("Debug", baseConfig: "Test.xcconfig", buildSettings: [:])],
+                            targets: [TestAggregateTarget("App")])
+            ]).load(core)
+            let project = workspace.projects[0]
+            let context = try await contextForTestData(workspace, core: core, environment: ["XCODE_OVERRIDING_SDKS_DIRECTORY": sdks.str], files: [
+                project.sourceRoot.join("Test.xcconfig"): "PRODUCT_NAME = Default\nPRODUCT_NAME[sdk=custom] = Fallback\n",
+            ])
+            let request = BuildRequestContext(workspaceContext: context)
+            for (path, expected) in [(sdks.join("Override.sdk"), "Fallback"), (builtin.path, "Default")] {
+                let parameters = BuildParameters(action: .build, configuration: "Debug", overrides: ["SDKROOT": path.str])
+                let settings = Settings(workspaceContext: context, buildRequestContext: request, parameters: parameters, project: project, target: project.targets[0])
+                #expect(settings.errors.isEmpty)
+                #expect(settings.sdk?.path == path)
+                #expect(settings.globalScope.evaluate(BuiltinMacros.PRODUCT_NAME) == expected)
+            }
+        }
+    }
+
     @Test
     func arenaSettings() async throws {
         let testWorkspace = try await TestWorkspace("Workspace",
