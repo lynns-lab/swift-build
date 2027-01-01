@@ -1834,12 +1834,9 @@ extension TaskProducerContext {
                 let path = usesPackageSettings ? try? resolver.resolveBuildFileReference(buildFile).absolutePath : resolved?.absolutePath
                 let inputPath = path ?? resolver.namedObjectLibraryPath(buildFile)
                 let objectPath = isObjectLibrary ? inputPath : nil
-                if let path = inputPath {
-                    let nameFilters = usesPackageSettings ? packageFilters : buildFilesContext
-                    if case let .excluded(reason) = nameFilters.filterState(of: path, platformFilters: [], buildConfigurationFilters: []) {
-                        emitFileExclusionDiagnostic(reason, nameFilters, path, buildFile.platformFilters, buildFile.buildConfigurationFilters, .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: phaseOwner.guid))
-                        continue
-                    }
+                if let path = inputPath, case let .excluded(reason) = buildFilesContext.filterState(of: path, platformFilters: [], buildConfigurationFilters: []) {
+                    emitFileExclusionDiagnostic(reason, buildFilesContext, path, buildFile.platformFilters, buildFile.buildConfigurationFilters, .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: phaseOwner.guid))
+                    continue
                 }
                 // If it doesn't have a path at all, then we include it, since something downstream may be using shenanigans to add an argument which doesn't need a full path but rather finds it via search paths.
 

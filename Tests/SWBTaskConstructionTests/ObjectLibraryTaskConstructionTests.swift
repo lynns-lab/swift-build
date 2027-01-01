@@ -211,14 +211,16 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
             "GCC_GENERATE_DEBUGGING_SYMBOLS": "YES",
             "INVOKE_SSAF": "YES",
             "EXTRACT_SUMMARIES": "CallGraph",
-            "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "Vendor.objlib test_anchor.swift",
+            "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "test_anchor.swift",
         ]
         let configuration = TestBuildConfiguration("Debug", buildSettings: settings)
         let project = TestProject("App", groupTree: TestGroup("Sources", children: [
             TestFile("main.c"), TestFile("libSupport.a"), TestFile("input.h"),
             TestFile("Inner.objlib", path: "/tmp/Test/Package/build/Development/Inner.objlib", fileType: "compiled.object-library", sourceTree: .absolute),
         ]), buildConfigurations: [TestBuildConfiguration("Development", buildSettings: settings)], targets: [
-            TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
+            TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "$(inherited) Vendor.objlib"]),
+            ], buildPhases: [
                 TestSourcesBuildPhase(["main.c"]),
                 TestFrameworksBuildPhase([TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Development/Outer.objlib", fileTypeIdentifier: "compiled.object-library")), "libSupport.a", TestBuildFile(.file("Inner.objlib")), TestBuildFile(.target("Support"))]),
             ], dependencies: ["Outer", "Support"]),
