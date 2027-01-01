@@ -370,14 +370,26 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         }
     }
 
+    private struct ObjectLibraryResolver: BuildFileResolution {
+        let context: TaskProducerContext
+        let settings: Settings
+        let filePathResolver: FilePathResolver
+        let configuredTarget: ConfiguredTarget?
+
+        var workspaceContext: WorkspaceContext { context.workspaceContext }
+        var platform: SWBCore.Platform? { settings.platform }
+        var globalTargetInfoProvider: any GlobalTargetInfoProvider { context.globalProductPlan }
+    }
+
     /// Computes and returns a list of libraries to include when linking.
     func computeLibraries(_ buildFilesContext: BuildFilesProcessingContext, _ scope: MacroEvaluationScope, allowSearchPaths: Bool) async -> (librarySpecifiers: [LinkerSpec.LibrarySpecifier], ssafDependencyInputs: [Path]) {
         guard let frameworksPhase = frameworksBuildPhase else { return ([], []) }
 
         // Compute the flattened list of build files after expanding package product targets.
-        var buildFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
-        let directCount = buildFiles.count
-        var seenObjectLibraries = Set<Path>()
+        let directFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
+        var buildFiles = Queue<(BuildFile, ObjectLibraryResolver?)>(directFiles.lazy.map { ($0, nil) })
+        var visitedObjectLibraries = Set<ConfiguredTarget>()
+        var objectLibraryIndices = [Path: Int]()
 
         // Add libraries specifiers for each item in the phase.
         //
@@ -388,11 +400,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         // library dependencies that also have INVOKE_SSAF enabled (see ssafDependencySidecarPath below).
         var ssafDependencyInputs: [Path] = []
         let consumerInvokesSSAF = scope.evaluate(BuiltinMacros.INVOKE_SSAF)
-        var index = 0
-        while index < buildFiles.count {
-            let buildFile = buildFiles[index]
-            let isNested = index >= directCount
-            index += 1
+        while let (buildFile, owner) = buildFiles.popFirst() {
+            let resolver: any BuildFileResolution = owner ?? context
 
             // Package system libraries impart linker settings but have no binary to resolve.
             // Keep their references in the shared flattened list for eager-linking eligibility.
@@ -403,13 +412,14 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             }
 
             // Resolve the buildable reference.
-            var (_, settingsForRef, absolutePath, fileType): (Reference, Settings?, Path, FileTypeSpec)
+            var (settingsForRef, absolutePath, fileType): (Settings?, Path, FileTypeSpec)
+            var objectLibraryScope: MacroEvaluationScope?
             let reference: Reference?
 
             do {
                 switch buildFile.buildableItem {
                 case .reference, .targetProduct:
-                    (reference, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile)
+                    (reference, settingsForRef, absolutePath, fileType) = try resolver.resolveBuildFileReference(buildFile)
                 case .namedReference(let name, let fileTypeIdentifier):
                     reference = nil
                     settingsForRef = nil
@@ -423,28 +433,37 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
 
                 let isObjectLibrary = fileType.conformsTo(identifier: "compiled.object-library")
-                if isNested && !isObjectLibrary { continue }
+                if owner != nil && !isObjectLibrary { continue }
 
                 let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
                 if variantAware, reference != nil {
                     warnIfVariantMissingFromStaticDep(buildFile: buildFile, fileType: fileType, scope: scope)
                 }
                 if isObjectLibrary {
-                    // A literal product reference may name the normal variant or use a platform-specific extension.
-                    var variantScope: MacroEvaluationScope?
-                    if reference is ProductReference, let producer = settingsForRef?.globalScope {
-                        let variant = variantAware ? scope.evaluate(BuiltinMacros.CURRENT_VARIANT) : "normal"
-                        let producerVariant = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
-                        absolutePath = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerVariant.evaluate(BuiltinMacros.EXECUTABLE_PATH))
-                        variantScope = producerVariant
-                    }
+                    // The final linker needs each library's Swift metadata, even when a file
+                    // reference to the same path appeared before its product reference.
+                    if let product = (reference as? ProductReference)?.target as? StandardTarget, let settings = settingsForRef {
+                        let target = resolver.configuredTarget.flatMap {
+                            context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: $0)?.target
+                        } ?? ConfiguredTarget(parameters: settings.parameters, target: product)
+                        guard visitedObjectLibraries.insert(target).inserted else { continue }
+                        let producer = settings.globalScope
+                        let requested = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
+                        let variant = variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal"
+                        let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
+                        objectLibraryScope = variantScope
+                        absolutePath = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
 
-                    // The assembler owns only its target's objects. Pass nested libraries to the
-                    // final linker with their own Swift module paths and linker arguments.
-                    guard seenObjectLibraries.insert(absolutePath).inserted else { continue }
-                    if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib", let variantScope, let phase = (settingsForRef?.target as? StandardTarget)?.frameworksBuildPhase {
-                        let filters = BuildFilesProcessingContext(try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH)))
-                        buildFiles.append(contentsOf: context.computeFlattenedFrameworksPhaseBuildFiles(filters, in: phase))
+                        // The assembler owns only its target's objects. Resolve nested inputs in
+                        // the project that declares them, then pass them to the final linker.
+                        if scope.evaluate(BuiltinMacros.MACH_O_TYPE) != "objectlib", product.frameworksBuildPhase != nil {
+                            let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
+                            let library = ObjectLibraryResolver(context: context, settings: settings, filePathResolver: FilePathResolver(scope: slice), configuredTarget: target)
+                            let dependencies = context.computeFlattenedFrameworksPhaseBuildFiles(BuildFilesProcessingContext(slice), in: library)
+                            buildFiles.append(contentsOf: dependencies.lazy.map { ($0, library) })
+                        }
+                    } else if objectLibraryIndices[absolutePath] != nil {
+                        continue
                     }
                 } else if variantAware, let reference, fileType.conformsTo(identifier: "compiled.mach-o.objfile") {
                     // Ld's image suffix does not apply to objects passed by absolute path.
@@ -480,11 +499,11 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             }
 
             /// If this `BuildFile` is being produced by a target, capture the effective `Settings` for it.  `TaskProducerContext.settingsForProductReferenceTarget()` will resolve this to the actual settings for the `ConfiguredTarget` in the target dependency graph (as opposed to an older approach of applying the current configured target's parameters to the other target, which won't work if there are context-dependent overrides).
-            var producingTargetSettings: Settings? = nil
-            if let configuredTarget = self.context.configuredTarget, let producingTarget = context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: configuredTarget)?.target.target {
-                let parameters = configuredTarget.parameters
-                let settings = self.context.settingsForProductReferenceTarget(producingTarget, parameters: parameters)
-                producingTargetSettings = settings
+            var producingTargetSettings: Settings?
+            if objectLibraryScope != nil {
+                producingTargetSettings = settingsForRef
+            } else if let configuredTarget = resolver.configuredTarget, let producingTarget = context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: configuredTarget)?.target.target {
+                producingTargetSettings = resolver.settingsForProductReferenceTarget(producingTarget, parameters: configuredTarget.parameters)
             }
 
             // For each target product reference, find the corresponding target and if:
@@ -500,8 +519,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 break
             case .targetProduct(guid: let guid):
                 if let referenceTarget = self.context.workspaceContext.workspace.dynamicTarget(for: guid, dynamicallyBuildingTargets: context.globalProductPlan.dynamicallyBuildingTargets) {
-                    let parameters = self.context.configuredTarget?.parameters ?? BuildParameters(configuration: nil)
-                    let settings = self.context.settingsForProductReferenceTarget(referenceTarget, parameters: parameters)
+                    let parameters = resolver.configuredTarget?.parameters ?? BuildParameters(configuration: nil)
+                    let settings = resolver.settingsForProductReferenceTarget(referenceTarget, parameters: parameters)
                     if referenceTarget.usesSwift(context: self.context, settings: settings) {
                         isKnownToUseSwift = true
                         // TODO: Possibly this algorithm should move to looking at TARGET_TRIPLES rather than ARCHS, but there is likely some work to do there as initial exploration indicated that the Settings object for the referenceTarget ended up with a surprising set of triples (for the same set of architectures). But this likely won't be necessary until there are clients using triples (rather than component inputs) which go through this code path.
@@ -515,7 +534,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                             processedArchitectures.insert(originalArch)
                             let scope: MacroEvaluationScope
                             do {
-                                scope = try settings.globalScope.subscope(bindingTripleForArch: originalArch)
+                                scope = try (objectLibraryScope ?? settings.globalScope).subscope(bindingTripleForArch: originalArch)
                             } catch {
                                 let project = context.workspaceContext.workspace.project(for: referenceTarget)
                                 context.error("Internal error: \(error) creating triple for arch '\(originalArch)' for referenced target '\(referenceTarget.name)' in project '\(project.name)' in SourcesTaskProducer.computeLibraries().")
@@ -629,8 +648,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
                 // Derive the path from the producer's EXECUTABLE_PATH, matching where the producer writes the bundle; the
                 // build file's reference path can differ in name (e.g. on Windows, where there's no "lib" prefix and the extension is ".lib").
-                let producerScope = producingTargetSettings.globalScope
-                let producerBinaryPath = producerScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+                let producerScope = objectLibraryScope ?? producingTargetSettings.globalScope
+                let producerBinaryPath = producingTargetSettings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
                 return Path(producerBinaryPath.str + ".ssaf-staticlib.json")
             }
 
@@ -874,7 +893,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
                 continue
             } else if fileType.conformsTo(identifier: "compiled.object-library") {
-                librarySpecifiers.append(LinkerSpec.LibrarySpecifier(
+                let library = LinkerSpec.LibrarySpecifier(
                     kind: .objectLibrary,
                     path: absolutePath,
                     mode: .normal,
@@ -883,8 +902,14 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     swiftModulePaths: swiftModulePaths,
                     swiftModuleAdditionalLinkerArgResponseFilePaths: swiftModuleAdditionalLinkerArgResponseFilePaths,
                     explicitDependencies: [absolutePath],
-                ))
-                if let sidecar = ssafDependencySidecarPath() {
+                )
+                if let index = objectLibraryIndices[absolutePath] {
+                    librarySpecifiers[index] = library
+                } else {
+                    objectLibraryIndices[absolutePath] = librarySpecifiers.count
+                    librarySpecifiers.append(library)
+                }
+                if let sidecar = ssafDependencySidecarPath(), !ssafDependencyInputs.contains(sidecar) {
                     ssafDependencyInputs.append(sidecar)
                 }
             } else {

@@ -197,6 +197,61 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         }
     }
 
+    @Test(.requireSDKs(.macOS))
+    func nestedObjectLibraryInputs() async throws {
+        let configuration = try await TestBuildConfiguration("Debug", buildSettings: [
+            "PRODUCT_NAME": "$(TARGET_NAME)",
+            "CODE_SIGNING_ALLOWED": "NO",
+            "BUILD_VARIANTS": "normal debug",
+            "ENABLE_VARIANT_AWARE_STATIC_LINKING": "YES",
+            "SWIFT_VERSION": swiftVersion,
+            "SWIFT_EXEC": swiftCompilerPath.str,
+            "SWIFT_ENABLE_EXPLICIT_MODULES": "NO",
+            "GCC_GENERATE_DEBUGGING_SYMBOLS": "YES",
+            "INVOKE_SSAF": "YES",
+            "EXTRACT_SUMMARIES": "CallGraph",
+        ])
+        let project = TestProject("App", groupTree: TestGroup("Sources", children: [
+            TestFile("main.c"),
+            TestFile("Outer.objlib", path: "/tmp/Test/Package/build/Debug/Outer.objlib", fileType: "compiled.object-library", sourceTree: .absolute),
+        ]), buildConfigurations: [configuration], targets: [
+            TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
+                TestSourcesBuildPhase(["main.c"]),
+                TestFrameworksBuildPhase(["Outer.objlib", TestBuildFile(.target("Outer"))]),
+            ], dependencies: ["Outer"]),
+        ])
+        let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [
+            TestFile("outer.c"), TestFile("inner.swift"),
+            TestFile("Prebuilt.objlib", fileType: "compiled.object-library", sourceTree: .buildSetting("PROJECT_DIR")),
+        ]), buildConfigurations: [configuration], targets: [
+            TestStandardTarget("Outer", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["BUILD_VARIANTS": "normal", "EXECUTABLE_NAME[variant=debug]": "Missing.objlib"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase(["outer.c"]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Inner")), "Prebuilt.objlib"]),
+            ], dependencies: ["Inner"]),
+            TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [TestSourcesBuildPhase(["inner.swift"])]),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package]))
+        await tester.checkBuild(BuildParameters(configuration: "Debug"), runDestination: .macOS, targetName: "Tool") { results in
+            results.checkWarning(.contains("static-library dependency 'Outer' does not build that variant"))
+            results.checkNoDiagnostics()
+            for variant in ["normal", "debug"] {
+                let suffix = variant == "normal" ? "" : "_debug"
+                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem(variant)) { task in
+                    let arguments = Array(task.commandLineAsStrings)
+                    #expect(arguments.filter { $0.hasSuffix("/Outer.objlib/args.resp") }.count == 1)
+                    #expect(!arguments.contains { $0.contains("Missing.objlib") })
+                    #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib/args.resp"))
+                    #expect(arguments.contains { $0.hasSuffix("/Inner\(suffix).objlib/args.resp") })
+                    #expect(arguments.contains { $0.contains("/Objects-\(variant)/") && $0.hasSuffix("/Inner.swiftmodule") })
+                }
+            }
+            let summaries = results.getTasks(.matchTargetName("Tool"), .matchRuleType("LinkEntity"))
+            #expect(summaries.contains { $0.inputs.contains { $0.path.basename == "Inner_debug.objlib.ssaf-staticlib.json" } })
+        }
+    }
+
     @Test(.requireSDKs(.windows))
     func objectLibraryAsOnlyStaticInput() async throws {
         let testWorkspace = TestWorkspace(

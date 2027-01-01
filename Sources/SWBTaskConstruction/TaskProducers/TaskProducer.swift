@@ -1634,8 +1634,9 @@ extension TaskProducerContext {
     }
 
     /// Compute the flattened list of build files from the frameworks build phase after expanding package product targets.
-    func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, in phase: FrameworksBuildPhase? = nil) -> [BuildFile] {
-        guard let frameworksPhase = phase ?? (configuredTarget?.target as? BuildPhaseTarget)?.frameworksBuildPhase else { return [] }
+    func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, in owner: (any BuildFileResolution)? = nil) -> [BuildFile] {
+        let resolver = owner ?? self
+        guard let frameworksPhase = (resolver.configuredTarget?.target as? BuildPhaseTarget)?.frameworksBuildPhase else { return [] }
 
         // The ordered list of output files.
         var result = [BuildFile]()
@@ -1669,10 +1670,10 @@ extension TaskProducerContext {
                 }
 
                 // Resolve the reference to get its path, but then skip it if it should be excluded.
-                if let resolvedBuildFileInfo = try? resolveBuildFileReference(buildFile) {
+                if let resolvedBuildFileInfo = try? resolver.resolveBuildFileReference(buildFile) {
                     // A file is excluded if it is in the exclusion list and not in the inclusion list.
                     if case let .excluded(exclusionReason) = buildFilesContext.filterState(of: resolvedBuildFileInfo.absolutePath, platformFilters: buildFile.platformFilters, buildConfigurationFilters: buildFile.buildConfigurationFilters) {
-                        emitFileExclusionDiagnostic(exclusionReason, buildFilesContext, resolvedBuildFileInfo.absolutePath, buildFile.platformFilters, buildFile.buildConfigurationFilters, configuredTarget.map { configuredTarget in .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: configuredTarget.target.guid) } ?? nil)
+                        emitFileExclusionDiagnostic(exclusionReason, buildFilesContext, resolvedBuildFileInfo.absolutePath, buildFile.platformFilters, buildFile.buildConfigurationFilters, resolver.configuredTarget.map { configuredTarget in .buildFile(buildFileGUID: buildFile.guid, buildPhaseGUID: phase.guid, targetGUID: configuredTarget.target.guid) } ?? nil)
                         continue
                     }
                 }
