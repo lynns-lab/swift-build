@@ -521,6 +521,15 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                     contents <<< "int main() { return 0; }\n"
                 }
 
+                let cas = tmpDir.join("CAS")
+                let modules = tmpDir.join("Modules")
+                var settings = SWBSettingsTable()
+                settings.set(value: cas.str, for: "COMPILATION_CACHE_CAS_PATH")
+                settings.set(value: modules.str, for: "MODULE_CACHE_DIR")
+                settings.set(value: "NO", for: "COMPILATION_CACHE_KEEP_CAS_DIRECTORY")
+                settings.set(value: "NO", for: "SCANNING_PCM_KEEP_CACHE_DIRECTORY")
+                request.parameters.overrides.commandLine = settings
+
                 // Check that we get a build description but nothing is built.
                 let buildDescriptionID: String
                 do {
@@ -563,6 +572,11 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
 
                 // Check that passing a `buildDescriptionID` will avoid planning.
                 do {
+                    try fs.createDirectory(cas, recursive: true)
+                    try fs.createDirectory(modules, recursive: true)
+                    settings.set(value: "YES", for: "COMPILATION_CACHE_KEEP_CAS_DIRECTORY")
+                    settings.set(value: "YES", for: "SCANNING_PCM_KEEP_CACHE_DIRECTORY")
+                    request.parameters.overrides.commandLine = settings
                     request.buildDescriptionID = buildDescriptionID
                     let events = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
 
@@ -582,6 +596,23 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                         }
                     }, "unexpected events: \(events)")
                     #expect(events.reportBuildDescriptionMessage?.buildDescriptionID == buildDescriptionID)
+                    #expect(fs.exists(cas))
+                    #expect(fs.exists(modules))
+
+                    let otherCAS = tmpDir.join("OtherCAS")
+                    let otherModules = tmpDir.join("OtherModules")
+                    try fs.createDirectory(otherCAS, recursive: true)
+                    try fs.createDirectory(otherModules, recursive: true)
+                    settings.set(value: otherCAS.str, for: "COMPILATION_CACHE_CAS_PATH")
+                    settings.set(value: otherModules.str, for: "MODULE_CACHE_DIR")
+                    settings.set(value: "NO", for: "COMPILATION_CACHE_KEEP_CAS_DIRECTORY")
+                    settings.set(value: "NO", for: "SCANNING_PCM_KEEP_CACHE_DIRECTORY")
+                    request.parameters.overrides.commandLine = settings
+                    _ = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
+                    #expect(!fs.exists(cas))
+                    #expect(!fs.exists(modules))
+                    #expect(fs.exists(otherCAS))
+                    #expect(fs.exists(otherModules))
                 }
             }
         }
@@ -1199,6 +1230,36 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
 
                 let events = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
 
+                XCTAssertLastBuildEvent(events)
+            }
+        }
+    }
+
+    @Test
+    func cleanExternalTargetWithoutSDK() async throws {
+        try await withTemporaryDirectory { temporaryDirectory in
+            try await withAsyncDeferrable { deferrable in
+                let testSession = try await TestSWBSession(temporaryDirectory: temporaryDirectory)
+                await deferrable.addBlock {
+                    await #expect(throws: Never.self) { try await testSession.close() }
+                }
+
+                let target = TestExternalTarget("External", toolPath: "/usr/bin/true", workingDirectory: temporaryDirectory.path.str, buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["SDKROOT": "missing.sdk"])])
+                let project = TestProject("Project", groupTree: TestGroup("Group"), targets: [target])
+                try await testSession.sendPIF(TestWorkspace("Workspace", sourceRoot: temporaryDirectory.path, projects: [project]))
+
+                var request = SWBBuildRequest()
+                request.buildCommand = .cleanBuildFolder(style: .legacy)
+                request.parameters.action = "build"
+                request.parameters.configurationName = "Debug"
+                request.add(target: SWBConfiguredTarget(guid: target.guid, parameters: nil))
+                let events = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
+                let started = try #require(events.compactMap { event in
+                    if case let .targetStarted(info) = event { return info }
+                    return nil
+                }.only)
+                #expect(started.sdkroot == nil)
+                #expect(started.configurationName == "Debug")
                 XCTAssertLastBuildEvent(events)
             }
         }
@@ -2216,7 +2277,8 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                                         "ARCHS": "arm64e",
 
                                         // This file does not exist and should fail the build
-                                        "SWIFT_OBJC_BRIDGING_HEADER": "foo.h"
+                                        "SWIFT_OBJC_BRIDGING_HEADER": "foo.h",
+                                        "SWIFT_BRIDGING_HEADER_IS_INTERNAL": "YES",
                                     ])
                             ],
                             targets: [ testTarget ])
