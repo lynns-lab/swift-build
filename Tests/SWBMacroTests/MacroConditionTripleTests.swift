@@ -21,6 +21,9 @@ import SwiftDriver
         let namespace = MacroNamespace(debugDescription: "test")
         let tripleParam = namespace.declareConditionParameter("__normalized_unversioned_triple")
 
+        let malformed = MacroCondition(parameter: tripleParam, valuePattern: "arm64-apple-ios17beta")
+        #expect(!malformed.evaluate(malformed.valuePattern))
+
         // Basics
         do {
             let condition = MacroCondition(

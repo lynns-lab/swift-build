@@ -18,11 +18,6 @@ extension PlatformFilter {
         let platformName = scope.evaluate(BuiltinMacros.PLATFORM_NAME)
         let os = (!scope.evaluate(BuiltinMacros.__USE_PLATFORM_NAME_FOR_FILTERS) ? scope.evaluate(BuiltinMacros.SWIFT_PLATFORM_TARGET_PREFIX).nilIfEmpty : nil) ?? platformName
 
-        // FIXME: We should consider moving to directly using the triple for the whole computation here once we have more tests in place.
-        // This uses SWIFT_TARGET_TRIPLE instead of CURRENT_TARGET_TRIPLE because the arch of SWIFT_TARGET_TRIPLE
-        // will be bound to undefined_arch outside the architecture loop, allowing matching on platform/environment
-        // components.
-        let swiftTriple = try? LLVMTriple(scope.evaluate(BuiltinMacros.SWIFT_TARGET_TRIPLE))
         let targetTripleSuffix = scope.evaluate(BuiltinMacros.LLVM_TARGET_TRIPLE_SUFFIX)
         let env: String
 
@@ -31,8 +26,10 @@ extension PlatformFilter {
             // To implicitly enforce this behavior (and avoid the need for Swift Build clients to replicate it individually) for any target platform
             // whose *environment* is "simulator" we simply omit it, effectively treating the target the same as the corresponding device platform.
             env = ""
-        } else if let swiftTriple, let tripleEnv = swiftTriple.environment, tripleEnv != swiftTriple.environmentComponent {
-            // Remove the version number from the environment component where applicable (for example, with Android triples.
+        } else if let swiftTriple = try? LLVMTriple(scope.evaluate(BuiltinMacros.SWIFT_TARGET_TRIPLE)),
+                  let tripleEnv = swiftTriple.environment, tripleEnv != swiftTriple.environmentComponent {
+            // SWIFT_TARGET_TRIPLE allows an undefined architecture outside the architecture loop.
+            // Strip the version from environments such as android24.
             env = "-\(tripleEnv)"
         } else {
             env = targetTripleSuffix
