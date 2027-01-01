@@ -41,11 +41,12 @@ fileprivate struct TaskEnvironmentSerializationTests: CoreBasedTests {
     }
 
     /// Builds a description from tasks with the given environments, and writes and reads back its task store.
-    private func roundTrip(_ environments: [(name: String, bindings: [(String, String)])], commandLine: [CommandLineArgument] = ["true"], inputs: [Path] = []) async throws -> Result {
+    private func roundTrip(_ environments: [(name: String, bindings: [(String, String)])], commandLine: [CommandLineArgument] = ["true"], inputs: [Path] = [], action: TaskAction? = nil) async throws -> Result {
         let core = try await getCore()
         let type = GateTask.type
         let tasks = environments.map { name, bindings -> ConstructedTask in
             var builder = PlannedTaskBuilder(type: type, ruleInfo: ["Foo", name], additionalSignatureData: "sig-\(name)", commandLine: commandLine, environment: EnvironmentBindings(bindings), inputs: inputs.map { MakePlannedPathNode($0) }, outputs: [MakePlannedPathNode(Path.root.join("tmp/\(name).out"))])
+            builder.action = action
             return ConstructedTask(&builder, execTask: Task(&builder))
         }
         let workspace = try TestWorkspace("empty", projects: []).load(core)
@@ -54,12 +55,12 @@ fileprivate struct TaskEnvironmentSerializationTests: CoreBasedTests {
         let taskActionRegistry = try await TaskActionRegistry(pluginManager: core.pluginManager)
         let write = { (store: FrozenTaskStore) -> [UInt8] in
             let serializer = MsgPackSerializer(delegate: BuildDescriptionSerializerDelegate(taskActionRegistry: taskActionRegistry))
-            serializer.serialize(store)
+            taskActionRegistry.withSerializationContext { serializer.serialize(store) }
             return serializer.byteString.bytes
         }
         let read = { (bytes: [UInt8]) throws -> FrozenTaskStore in
             let deserializerDelegate = BuildDescriptionDeserializerDelegate(workspace: workspace, platformRegistry: core.platformRegistry, sdkRegistry: core.sdkRegistry, specRegistry: core.specRegistry, taskActionRegistry: taskActionRegistry)
-            return try MsgPackDeserializer(ByteString(bytes), delegate: deserializerDelegate).deserialize()
+            return try taskActionRegistry.withSerializationContext { try MsgPackDeserializer(ByteString(bytes), delegate: deserializerDelegate).deserialize() }
         }
         let bytes = write(description.taskStore)
         return Result(original: description.taskStore, decoded: try read(bytes), byteCount: bytes.count, bytes: bytes, write: write, read: read)
@@ -72,6 +73,36 @@ fileprivate struct TaskEnvironmentSerializationTests: CoreBasedTests {
             #expect(decoded != nil, "\(original.ruleInfo) missing after decoding", sourceLocation: sourceLocation)
             if let decoded {
                 #expect(same(original.environment.bindings, decoded.environment.bindings), "environment of \(original.ruleInfo) changed", sourceLocation: sourceLocation)
+            }
+        }
+    }
+
+    @Test
+    func inProcessTaskSignatureIsStored() async throws {
+        let composed = "\u{e9}"
+        let decomposed = "e\u{301}"
+        let environments = [
+            ("A", [("KEY", composed)]),
+            ("B", [("KEY", decomposed)]),
+            ("C", [(composed, "value")]),
+            ("D", [(decomposed, "value")]),
+        ]
+        let command: [CommandLineArgument] = [.path(Path.root.join(composed)), .path(Path.root.join(decomposed))]
+        let result = try await roundTrip(environments, commandLine: command, action: CreateBuildDirectoryTaskAction())
+        let expectedBindings = Dictionary(uniqueKeysWithValues: environments)
+        for store in [result.original, result.decoded] {
+            #expect(store.taskCount == environments.count)
+            store.forEachTask { task in
+                guard let action = task.action, let name = task.ruleInfo.last, let expected = expectedBindings[name]?.only, let binding = task.environment.bindings.only else {
+                    Issue.record("missing task action or environment for \(task.ruleInfo)")
+                    return
+                }
+                #expect(binding.0.utf8.elementsEqual(expected.0.utf8))
+                #expect(binding.1.utf8.elementsEqual(expected.1.utf8))
+                #expect(task.commandLine.map(\.asByteString) == command.map(\.asByteString))
+                let signature = action.defaultSignature(for: task)
+                #expect(task.precomputedSignature == signature)
+                #expect(action.getSignature(task, executionDelegate: MockExecutionDelegate()) == signature)
             }
         }
     }
