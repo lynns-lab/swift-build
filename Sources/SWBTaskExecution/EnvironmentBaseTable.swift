@@ -56,7 +56,7 @@ package struct EnvironmentBaseTable: Sendable {
 
     private var candidates: [Candidate] = []
 
-    private var candidateIndexByKeys: [[String]: Int] = [:]
+    private var candidateIndexByKeys: [[TaskString]: Int] = [:]
 
     private var lastRegistered: Int?
 
@@ -106,12 +106,12 @@ package struct EnvironmentBaseTable: Sendable {
         guard !bindings.isEmpty else { return nil }
 
         if let lastRegistered, candidates[lastRegistered].bindings.count == bindings.count,
-           zip(candidates[lastRegistered].bindings, bindings).allSatisfy({ $0.0 == $1.0 }) {
+           zip(candidates[lastRegistered].bindings, bindings).allSatisfy({ $0.0.utf8.elementsEqual($1.0.utf8) }) {
             candidates[lastRegistered].references += 1
             return lastRegistered
         }
 
-        let keys = bindings.map { $0.0 }
+        let keys = bindings.map { TaskString(rawValue: $0.0) }
         let index: Int
         if let existing = candidateIndexByKeys[keys] {
             candidates[existing].references += 1
@@ -135,6 +135,6 @@ package struct EnvironmentBaseTable: Sendable {
     }
 
     private func differingPositions(in bindings: [(String, String)], relativeTo base: [(String, String)]) -> [Int] {
-        bindings.indices.filter { bindings[$0].1 != base[$0].1 }
+        bindings.indices.filter { !bindings[$0].1.utf8.elementsEqual(base[$0].1.utf8) }
     }
 }

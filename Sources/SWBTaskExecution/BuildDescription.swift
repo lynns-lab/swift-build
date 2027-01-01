@@ -1836,7 +1836,7 @@ package final class BuildDescriptionSerializerDelegate: SerializerDelegate, Conf
     package var configuredTargetIndexes = [ConfiguredTarget: Int]()
 
     var taskEnvironmentBaseTable: EnvironmentBaseTable? = nil
-    var taskStoreArenas: (strings: FrozenStringArena, byteStrings: FrozenByteStringArena)? = nil
+    var taskStoreArenas: (strings: FrozenTaskStringArena, byteStrings: FrozenByteStringArena)? = nil
 
     package let uniquingCoordinator = UniquingSerializationCoordinator()
 
@@ -1869,8 +1869,8 @@ package final class BuildDescriptionDeserializerDelegate: DeserializerDelegate, 
     /// A list of `ConfigureTarget`s built up during deserialization so that after one has been deserialized, later references can be looked up by index based on the order they were deserialized.
     package var configuredTargets = [ConfiguredTarget]()
 
-    var taskStoreArenas: (strings: FrozenStringArena, byteStrings: FrozenByteStringArena)? = nil
-    var taskEnvironmentBaseHandles: [[(StringArena.Handle, StringArena.Handle)]] = []
+    var taskStoreArenas: (strings: FrozenTaskStringArena, byteStrings: FrozenByteStringArena)? = nil
+    var taskEnvironmentBaseHandles: [[(TaskStringArena.Handle, TaskStringArena.Handle)]] = []
 
     /// The specification registry to use to look up `CommandLineToolSpec`s for deserializing Task.type properties.
     package let specRegistry: SpecRegistry

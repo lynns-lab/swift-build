@@ -14,13 +14,26 @@ package import SWBCore
 package import SWBUtil
 import Synchronization
 
+// Command arguments, environment bindings and their signatures use the original UTF-8 bytes.
+// Swift String equality also considers canonically equivalent spellings equal.
+struct TaskString: RawRepresentable, Hashable, Serializable, Sendable {
+    let rawValue: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue.utf8.elementsEqual(rhs.rawValue.utf8)
+    }
+}
+
+typealias TaskStringArena = InterningArena<TaskString>
+typealias FrozenTaskStringArena = FrozenInterningArena<TaskString>
+
 package final class TaskStore {
     package enum Error: Swift.Error {
         case duplicateTaskIdentifier
     }
 
     private var tasks: [TaskIdentifier: (Task, Task.Storage.InternedStorage.Handles)]
-    private let stringArena = StringArena()
+    private let stringArena = TaskStringArena()
     private let byteStringArena = ByteStringArena()
 
     init() {
@@ -50,7 +63,7 @@ package final class TaskStore {
 @available(*, unavailable) extension TaskStore: Sendable {}
 
 package final class FrozenTaskStore: Sendable {
-    fileprivate init(tasks: [TaskIdentifier : Task], stringArena: FrozenStringArena, byteStringArena: FrozenByteStringArena) {
+    fileprivate init(tasks: [TaskIdentifier : Task], stringArena: FrozenTaskStringArena, byteStringArena: FrozenByteStringArena) {
         self.tasks = tasks
         self.stringArena = stringArena
         self.byteStringArena = byteStringArena
@@ -64,7 +77,7 @@ package final class FrozenTaskStore: Sendable {
     }
 
     private let tasks: [TaskIdentifier: Task]
-    private let stringArena: FrozenStringArena
+    private let stringArena: FrozenTaskStringArena
     private let byteStringArena: FrozenByteStringArena
     private let swiftDriverTaskCountsByTarget: [ConfiguredTarget: [String: Int]]
 
@@ -107,14 +120,14 @@ package final class FrozenTaskStore: Sendable {
 protocol TaskStoreSerializerDelegate: AnyObject, SerializerDelegate {
     var taskEnvironmentBaseTable: EnvironmentBaseTable? { get set }
     /// The arenas the task store writes ahead of its tasks, which the tasks' strings are handles into.
-    var taskStoreArenas: (strings: FrozenStringArena, byteStrings: FrozenByteStringArena)? { get set }
+    var taskStoreArenas: (strings: FrozenTaskStringArena, byteStrings: FrozenByteStringArena)? { get set }
 }
 
 /// The deserializing counterpart of `TaskStoreSerializerDelegate`.
 protocol TaskStoreDeserializerDelegate: AnyObject, DeserializerDelegate {
     /// The task store's arenas, when its tasks are written as handles into them.
-    var taskStoreArenas: (strings: FrozenStringArena, byteStrings: FrozenByteStringArena)? { get set }
-    var taskEnvironmentBaseHandles: [[(StringArena.Handle, StringArena.Handle)]] { get set }
+    var taskStoreArenas: (strings: FrozenTaskStringArena, byteStrings: FrozenByteStringArena)? { get set }
+    var taskEnvironmentBaseHandles: [[(TaskStringArena.Handle, TaskStringArena.Handle)]] { get set }
 }
 
 extension FrozenTaskStore: Serializable {
@@ -126,7 +139,7 @@ extension FrozenTaskStore: Serializable {
         let tasks = entries.map(\.value)
         let baseTable = EnvironmentBaseTable(environments: entries.lazy.map { ($0.key, $0.value.environment) })
         // A task that uses a base without changing any value has the base's bindings, so its handles are the base's.
-        var bases = [[(StringArena.Handle, StringArena.Handle)]?](repeating: nil, count: baseTable.declaredBases.count)
+        var bases = [[(TaskStringArena.Handle, TaskStringArena.Handle)]?](repeating: nil, count: baseTable.declaredBases.count)
         for (identifier, task) in entries {
             guard let reference = baseTable.baseReference(for: identifier), reference.positions.isEmpty, bases[reference.index] == nil else { continue }
             bases[reference.index] = handles(of: task).environmentBindings
@@ -153,10 +166,10 @@ extension FrozenTaskStore: Serializable {
     package convenience init(from deserializer: any SWBUtil.Deserializer) throws {
         guard let delegate = deserializer.delegate as? (any TaskStoreDeserializerDelegate) else { throw DeserializerError.invalidDelegate("delegate must be a TaskStoreDeserializerDelegate") }
         try deserializer.beginAggregate(5)
-        let strings: FrozenStringArena = try deserializer.deserialize()
+        let strings: FrozenTaskStringArena = try deserializer.deserialize()
         let byteStrings: FrozenByteStringArena = try deserializer.deserialize()
-        let baseKeys: [[StringArena.Handle]] = try deserializer.deserialize()
-        let baseValues: [[StringArena.Handle]] = try deserializer.deserialize()
+        let baseKeys: [[TaskStringArena.Handle]] = try deserializer.deserialize()
+        let baseValues: [[TaskStringArena.Handle]] = try deserializer.deserialize()
         guard baseKeys.count == baseValues.count, zip(baseKeys, baseValues).allSatisfy({ $0.count == $1.count }),
               (baseKeys + baseValues).allSatisfy({ $0.allSatisfy { strings.contains($0) } }) else {
             throw DeserializerError.deserializationFailed("Deserialized environment bases are malformed")

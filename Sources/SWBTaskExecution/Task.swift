@@ -39,14 +39,14 @@ package final class Task: ExecutableTask, Serializable, Encodable {
     package enum Storage {
         package struct InternedStorage {
             var byteStringArena: FrozenByteStringArena
-            var stringArena: FrozenStringArena
+            var stringArena: FrozenTaskStringArena
 
             struct Handles {
-                var ruleInfo: [StringArena.Handle]
+                var ruleInfo: [TaskStringArena.Handle]
                 enum InternedCommandLineArgument {
                     case literal(ByteStringArena.Handle)
-                    case path(StringArena.Handle)
-                    case parentPath(StringArena.Handle)
+                    case path(TaskStringArena.Handle)
+                    case parentPath(TaskStringArena.Handle)
 
                     /// How the argument is written in a task store.
                     var kind: Int {
@@ -58,10 +58,10 @@ package final class Task: ExecutableTask, Serializable, Encodable {
                     }
                 }
                 var commandLine: [InternedCommandLineArgument]
-                var additionalSignatureData: StringArena.Handle
-                var inputPathStrings: [StringArena.Handle]
-                var outputPathStrings: [StringArena.Handle]
-                var environmentBindings: [(StringArena.Handle, StringArena.Handle)]
+                var additionalSignatureData: TaskStringArena.Handle
+                var inputPathStrings: [TaskStringArena.Handle]
+                var outputPathStrings: [TaskStringArena.Handle]
+                var environmentBindings: [(TaskStringArena.Handle, TaskStringArena.Handle)]
             }
 
             var handles: Handles
@@ -88,7 +88,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
         case .direct(let directStorage):
             return directStorage.ruleInfo
         case .interned(let internedStorage):
-            return internedStorage.handles.ruleInfo.map { internedStorage.stringArena.lookup(handle: $0) }
+            return internedStorage.handles.ruleInfo.map { internedStorage.stringArena.lookup(handle: $0).rawValue }
         }
     }
 
@@ -103,9 +103,9 @@ package final class Task: ExecutableTask, Serializable, Encodable {
                 case .literal(let handle):
                     return .literal(internedStorage.byteStringArena.lookup(handle: handle))
                 case .path(let handle):
-                    return .path(Path(internedStorage.stringArena.lookup(handle: handle)))
+                    return .path(Path(internedStorage.stringArena.lookup(handle: handle).rawValue))
                 case .parentPath(let handle):
-                    return .parentPath(Path(internedStorage.stringArena.lookup(handle: handle)))
+                    return .parentPath(Path(internedStorage.stringArena.lookup(handle: handle).rawValue))
                 }
             }
         }
@@ -117,7 +117,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
         case .direct(let directStorage):
             return directStorage.additionalSignatureData
         case .interned(let internedStorage):
-            return internedStorage.stringArena.lookup(handle: internedStorage.handles.additionalSignatureData)
+            return internedStorage.stringArena.lookup(handle: internedStorage.handles.additionalSignatureData).rawValue
         }
     }
 
@@ -134,7 +134,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
             return EnvironmentBindings(directStorage.environment)
         case .interned(let internedStorage):
             return EnvironmentBindings(internedStorage.handles.environmentBindings.map {
-                (internedStorage.stringArena.lookup(handle: $0), internedStorage.stringArena.lookup(handle: $1))
+                (internedStorage.stringArena.lookup(handle: $0).rawValue, internedStorage.stringArena.lookup(handle: $1).rawValue)
             })
         }
     }
@@ -158,7 +158,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
         case .direct(let storage):
             return storage.inputPaths
         case .interned(let storage):
-            return storage.handles.inputPathStrings.map { Path(storage.stringArena.lookup(handle: $0)) }
+            return storage.handles.inputPathStrings.map { Path(storage.stringArena.lookup(handle: $0).rawValue) }
         }
     }
 
@@ -167,7 +167,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
         case .direct(let storage):
             return storage.outputPaths
         case .interned(let storage):
-            return storage.handles.outputPathStrings.map { Path(storage.stringArena.lookup(handle: $0)) }
+            return storage.handles.outputPathStrings.map { Path(storage.stringArena.lookup(handle: $0).rawValue) }
         }
     }
 
@@ -497,7 +497,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
         return handles
     }
 
-    private static func deserializeCommandLine(from deserializer: any Deserializer, arenas: (strings: FrozenStringArena, byteStrings: FrozenByteStringArena)) throws -> [Storage.InternedStorage.Handles.InternedCommandLineArgument] {
+    private static func deserializeCommandLine(from deserializer: any Deserializer, arenas: (strings: FrozenTaskStringArena, byteStrings: FrozenByteStringArena)) throws -> [Storage.InternedStorage.Handles.InternedCommandLineArgument] {
         try deserializer.beginAggregate(2)
         let kinds: [Int] = try deserializer.deserialize()
         try deserializer.beginAggregate(kinds.count)
@@ -515,7 +515,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
         }
     }
 
-    private static func deserializeEnvironment(from deserializer: any Deserializer, arenas: (strings: FrozenStringArena, byteStrings: FrozenByteStringArena), bases: [[(StringArena.Handle, StringArena.Handle)]]) throws -> [(StringArena.Handle, StringArena.Handle)] {
+    private static func deserializeEnvironment(from deserializer: any Deserializer, arenas: (strings: FrozenTaskStringArena, byteStrings: FrozenByteStringArena), bases: [[(TaskStringArena.Handle, TaskStringArena.Handle)]]) throws -> [(TaskStringArena.Handle, TaskStringArena.Handle)] {
         try deserializer.beginAggregate(2)
         let kind: Int = try deserializer.deserialize()
         switch kind {
@@ -549,34 +549,38 @@ package final class Task: ExecutableTask, Serializable, Encodable {
     }
 
     /// The task's handles, if its strings are interned in exactly these arenas.
-    internal func internedHandles(in stringArena: FrozenStringArena, _ byteStringArena: FrozenByteStringArena) -> Task.Storage.InternedStorage.Handles? {
+    internal func internedHandles(in stringArena: FrozenTaskStringArena, _ byteStringArena: FrozenByteStringArena) -> Task.Storage.InternedStorage.Handles? {
         guard case .interned(let storage) = storage, storage.stringArena === stringArena, storage.byteStringArena === byteStringArena else {
             return nil
         }
         return storage.handles
     }
 
-    internal func internedStorage(byteStringArena: ByteStringArena, stringArena: StringArena) -> Task.Storage.InternedStorage.Handles {
+    internal func internedStorage(byteStringArena: ByteStringArena, stringArena: TaskStringArena) -> Task.Storage.InternedStorage.Handles {
+        func intern(_ value: String) -> TaskStringArena.Handle {
+            stringArena.intern(TaskString(rawValue: value))
+        }
+
         let internedCommandLine: [Storage.InternedStorage.Handles.InternedCommandLineArgument] = commandLine.map {
             switch $0 {
             case .literal(let byteString):
                 return .literal(byteStringArena.intern(byteString))
             case .path(let path):
-                return .path(stringArena.intern(path.str))
+                return .path(intern(path.str))
             case .parentPath(let path):
-                return .parentPath(stringArena.intern(path.str))
+                return .parentPath(intern(path.str))
             }
         }
-        let environmentHandles = environment.bindings.map { (stringArena.intern($0.0), stringArena.intern($0.1)) }
-        return .init(ruleInfo: ruleInfo.map { stringArena.intern($0) },
+        let environmentHandles = environment.bindings.map { (intern($0.0), intern($0.1)) }
+        return .init(ruleInfo: ruleInfo.map(intern),
                      commandLine: internedCommandLine,
-                     additionalSignatureData: stringArena.intern(additionalSignatureData),
-                     inputPathStrings: inputPaths.map { stringArena.intern($0.str) },
-                     outputPathStrings: outputPaths.map { stringArena.intern($0.str) },
+                     additionalSignatureData: intern(additionalSignatureData),
+                     inputPathStrings: inputPaths.map { intern($0.str) },
+                     outputPathStrings: outputPaths.map { intern($0.str) },
                      environmentBindings: environmentHandles)
     }
 
-    internal init(task: Task, internedStorageHandles: Task.Storage.InternedStorage.Handles, frozenByteStringArena: FrozenByteStringArena, frozenStringArena: FrozenStringArena, precomputedSignature: ByteString?) {
+    internal init(task: Task, internedStorageHandles: Task.Storage.InternedStorage.Handles, frozenByteStringArena: FrozenByteStringArena, frozenStringArena: FrozenTaskStringArena, precomputedSignature: ByteString?) {
         self.type = task.type
         self.dependencyData = task.dependencyData
         self.payload = task.payload

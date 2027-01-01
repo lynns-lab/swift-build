@@ -79,17 +79,32 @@ fileprivate struct TaskEnvironmentSerializationTests: CoreBasedTests {
 
     @Test
     func inProcessTaskSignatureIsStored() async throws {
-        let result = try await roundTrip([(name: "A", bindings: bindings(count: 3))], action: CreateBuildDirectoryTaskAction())
-        var checked = 0
-        result.original.forEachTask { original in
-            guard let action = original.action, let decoded = result.decoded.task(for: original.identifier) else { return }
-            let expected = action.defaultSignature(for: original)
-            #expect(original.precomputedSignature == expected)
-            #expect(decoded.precomputedSignature == expected)
-            #expect(decoded.action?.getSignature(decoded, executionDelegate: MockExecutionDelegate()) == expected)
-            checked += 1
+        let composed = "\u{e9}"
+        let decomposed = "e\u{301}"
+        let environments = [
+            ("A", [("KEY", composed)]),
+            ("B", [("KEY", decomposed)]),
+            ("C", [(composed, "value")]),
+            ("D", [(decomposed, "value")]),
+        ]
+        let command: [CommandLineArgument] = [.path(Path.root.join(composed)), .path(Path.root.join(decomposed))]
+        let result = try await roundTrip(environments, commandLine: command, action: CreateBuildDirectoryTaskAction())
+        let expectedBindings = Dictionary(uniqueKeysWithValues: environments)
+        for store in [result.original, result.decoded] {
+            #expect(store.taskCount == environments.count)
+            store.forEachTask { task in
+                guard let action = task.action, let name = task.ruleInfo.last, let expected = expectedBindings[name]?.only, let binding = task.environment.bindings.only else {
+                    Issue.record("missing task action or environment for \(task.ruleInfo)")
+                    return
+                }
+                #expect(binding.0.utf8.elementsEqual(expected.0.utf8))
+                #expect(binding.1.utf8.elementsEqual(expected.1.utf8))
+                #expect(task.commandLine.map(\.asByteString) == command.map(\.asByteString))
+                let signature = action.defaultSignature(for: task)
+                #expect(task.precomputedSignature == signature)
+                #expect(action.getSignature(task, executionDelegate: MockExecutionDelegate()) == signature)
+            }
         }
-        #expect(checked == 1)
     }
 
     @Test
