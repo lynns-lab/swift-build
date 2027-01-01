@@ -223,6 +223,9 @@ package final class BuildPlan: StaleFileRemovalContext {
                 for context in batch {
                     if let target = context.productPlan.forTarget {
                         globalProductPlan.plannedProductOutputs[target] = context.outputPaths
+                        if context.productPlan.taskProducerContext.settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" {
+                            context.recordObjectLibraryCopies(in: globalProductPlan)
+                        }
                     }
                 }
                 remaining.removeAll(where: producesProduct)
@@ -423,6 +426,14 @@ private final class ProductPlanResultContext: TaskValidationContext, CustomStrin
         self.outputPaths = Set<Path>()
         self.inputPathsAndAncestors = Set<Path>()
         self.outputPathsAndAncestors = Set<Path>()
+    }
+
+    func recordObjectLibraryCopies(in plan: GlobalProductPlan) {
+        for task in allPlannedTasks.lazy.map(\.instance) {
+            if let copy = task.type as? CopyToolSpec, let output = task.outputs.first, let source = copy.interestingPath(for: task.execTask) {
+                plan.objectLibraryCopySources[output.path] = source
+            }
+        }
     }
 
     func addPlannedTask(_ plannedTask: any PlannedTask) {

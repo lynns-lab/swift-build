@@ -448,6 +448,39 @@ fileprivate struct CohortArchTests: CoreBasedTests {
         }
     }
 
+    @Test(.requireSDKs(.iOS))
+    func objectLibraryCohortSlice() async throws {
+        try await withTemporaryDirectory(fs: localFS) { (tmpDir: NamedTemporaryDirectory) in
+            let core = try await makeCore(tmpDir)
+            let archs = [soloArch, baseArch, cohortArch]
+            let project = try await TestProject("Project", groupTree: TestGroup("Sources", children: [TestFile("value.h")]), buildConfigurations: [
+                TestBuildConfiguration(CONFIGURATION, buildSettings: [
+                    "SDKROOT": "iphoneos", "PRODUCT_NAME": "$(TARGET_NAME)", "SWIFT_EXEC": swiftCompilerPath.str,
+                    "SWIFT_VERSION": swiftVersion, "SWIFT_ENABLE_EXPLICIT_MODULES": "NO", "GCC_GENERATE_DEBUGGING_SYMBOLS": "YES",
+                    "CODE_SIGNING_ALLOWED": "NO", "ENABLE_COHORT_ARCHS": "YES", "ARCHS": archs.joined(separator: " "),
+                ]),
+            ], targets: [
+                TestStandardTarget("Client", type: .dynamicLibrary, buildConfigurations: [
+                    TestBuildConfiguration(CONFIGURATION, buildSettings: ["ARCHS": cohortArch]),
+                ], buildPhases: [
+                    TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Library"))]),
+                ], dependencies: ["Library"]),
+                TestStandardTarget("Library", type: .objectLibrary, buildPhases: [TestSourcesBuildPhase(["value.h"])], buildRules: [
+                    TestBuildRule(filePattern: "*.h", script: "true", outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_ARCH)/value.swift"]),
+                ]),
+            ])
+            let tester = try TaskConstructionTester(core, project)
+            let destination = RunDestinationInfo(platform: "iphoneos", sdk: "iphoneos", sdkVariant: "iphoneos", targetArchitecture: cohortArch, supportedArchitectures: archs, disableOnlyActiveArch: true)
+            await tester.checkBuild(BuildParameters(configuration: CONFIGURATION), runDestination: destination) { results in
+                results.checkTask(.matchTargetName("Client"), .matchRuleType("Ld")) { task in
+                    task.checkCommandLineMatches([.anySequence, .suffix("/Library.objlib/\(baseArch)/args.resp"), .anySequence])
+                    task.checkCommandLineMatches([.anySequence, .suffix("/\(baseArch)/Library.swiftmodule"), .anySequence])
+                }
+                results.checkNoDiagnostics()
+            }
+        }
+    }
+
     /// Test building the cohort archs along with the solo arch,
     @Test(.requireSDKs(.iOS))
     func testCohortArchsWithSoloArch() async throws {

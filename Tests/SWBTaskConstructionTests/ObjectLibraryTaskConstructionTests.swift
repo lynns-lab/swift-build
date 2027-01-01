@@ -210,9 +210,15 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
             TestStandardTarget("Library", type: .objectLibrary, buildConfigurations: [
                 TestBuildConfiguration("Debug", buildSettings: ["TARGET_TRIPLES": "arm64-apple-macos15.0 arm64-apple-ios18.0-macabi x86_64-apple-macos15.0", "SKIP_INSTALL": "NO", "INSTALL_PATH": "/usr/local/lib"]),
             ], buildPhases: [TestSourcesBuildPhase(["value.c"])]),
+            TestStandardTarget("Staged", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "Library", "SKIP_INSTALL": "NO", "INSTALL_PATH": "/usr/local/staged", "DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS": "YES", "TARGET_TRIPLES": "arm64-apple-macos15.0", "USE_TRIPLE_INDEXED_SLICES": "NO"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase([]),
+                TestCopyFilesBuildPhase([TestBuildFile(.target("Library"))], destinationSubfolder: .absolute, destinationSubpath: "$(INSTALL_PATH)", onlyForDeployment: false),
+            ], dependencies: ["Library"], productReferenceName: "Library.objlib"),
             TestStandardTarget("Client", type: .staticLibrary, buildPhases: [
-                TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Library"))]),
-            ], dependencies: ["Library"]),
+                TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Staged"))]),
+            ], dependencies: ["Staged"]),
         ])
         let tester = try await TaskConstructionTester(getCore(), project)
         await tester.checkBuild(BuildParameters(action: .install, configuration: "Debug"), runDestination: .macOS, targetName: "Client", fs: localFS) { results in
@@ -220,7 +226,7 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 results.checkTaskFollows(task, .matchRuleType("AssembleObjectLibrary"))
             }
             results.checkTask(.matchTargetName("Client"), .matchRuleType("Libtool")) { task in
-                task.checkCommandLineMatches([.anySequence, .suffix("/Library.objlib/arm64-apple-ios-macabi/args.resp"), .anySequence])
+                task.checkCommandLineMatches([.anySequence, .suffix("/staged/Library.objlib/arm64-apple-ios-macabi/args.resp"), .anySequence])
             }
             results.checkNoTask(.matchTargetName("Library"), .matchRuleType("CreateUniversalBinary"))
             results.checkNoDiagnostics()
@@ -341,8 +347,15 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         try fs.createDirectory(Path("/tmp/Test/Package/Copied.objlib"), recursive: true)
         try fs.write(Path("/tmp/Test/Package/Headers.xcfilelist"), contents: "$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/Generated.h")
         try fs.write(Path("/tmp/Test/Package/Outputs.xcfilelist"), contents: "$(TARGET_BUILD_DIR)/Scripted.objlib/args.resp\n$(TARGET_BUILD_DIR)/Scripted.objlib/input.o")
+        let arch = RunDestinationInfo.macOS.targetArchitecture
+        let triple = "\(arch)-apple-macos"
+        if dependencyScope == .workspace {
+            let slice = Path("/tmp/Test/Package/Copied.objlib").join(arch)
+            try fs.createDirectory(slice, recursive: true)
+            try fs.write(slice.join("args.resp"), contents: "input.o")
+        }
         if dependencyScope == .buildRequest {
-            let slice = Path("/tmp/Test/Package/Prebuilt.objlib").join(RunDestinationInfo.macOS.targetArchitecture)
+            let slice = Path("/tmp/Test/Package/Prebuilt.objlib").join(triple)
             try fs.createDirectory(slice, recursive: true)
             try fs.write(slice.join("args.resp"), contents: "input.o")
             let products = Path("/tmp/Test/Package/build/Development")
@@ -380,7 +393,11 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                     }
                     expected += ["Prelinked\(suffix).objlib", "Named\(suffix).objlib"]
                     if variant == "normal" {
-                        expected += ["Generated.objlib", "Scripted.objlib", "Copied.objlib", "Vendor.objlib"]
+                        expected += ["Generated.objlib", "Scripted.objlib"]
+                        if dependencyScope == .buildRequest { expected.append("Copied.objlib") }
+                        expected.append("Vendor.objlib")
+                        let copySlice = dependencyScope == .workspace ? "/\(arch)" : ""
+                        #expect(arguments.contains { $0.hasSuffix("/Copied.objlib\(copySlice)/args.resp") })
                     } else {
                         expected.append("Custom_debug.objlib")
                     }
@@ -396,7 +413,7 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                             #expect(task.inputs.contains { $0.path.str.hasSuffix("/Scripted.objlib/input.o") })
                         }
                     }
-                    let slice = dependencyScope == .buildRequest ? "/\(results.runDestinationTargetArchitecture)" : ""
+                    let slice = dependencyScope == .buildRequest ? "/\(triple)" : ""
                     let response = "/tmp/Test/Package/Prebuilt.objlib\(slice)/args.resp"
                     #expect(arguments.contains("@" + response))
                     if dependencyScope == .buildRequest {

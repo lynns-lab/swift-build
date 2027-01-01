@@ -1705,13 +1705,7 @@ extension TaskProducerContext {
         let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
         let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
         let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
-        let arch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
-        let slice: MacroEvaluationScope
-        if producer.evaluate(BuiltinMacros.USE_TRIPLE_INDEXED_SLICES) {
-            slice = try variantScope.subscope(bindingTriple: LLVMTriple(scope.evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE)))
-        } else {
-            slice = try variantScope.subscope(bindingTripleForArch: arch)
-        }
+        let slice = try variantScope.objectLibrarySlice(for: scope)
         let library = FrameworksPhaseResolver(context: self, settings: settings, scope: slice, producer: target)
         var aliases = settings.objectLibraryPaths(for: variant)
         let outputs = globalProductPlan.plannedProductOutputs[target]
@@ -1734,8 +1728,7 @@ extension TaskProducerContext {
         )
         // A scoped build can reuse a multi-architecture product even when the
         // current request selects only one architecture. Scripts may supply a flat library.
-        let sliceName = slice.evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED)
-        let slices = aliases.map { $0.join(sliceName) }
+        let slices = slice.objectLibrarySliceNames.flatMap { name in aliases.map { $0.join(name) } }
         let directory = (slices + aliases).first { path in
             if let outputs {
                 if outputs.contains(path.join("args.resp")) { return true }
@@ -1744,9 +1737,16 @@ extension TaskProducerContext {
             }
             return library.configuredTarget == nil && hasPrebuiltObjectLibrary(at: path)
         }
-        let output = directory ?? (variantScope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE).count > 1 ? slices[0] : aliases[0])
+        let root = directory ?? (variantScope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE).count > 1 ? slices[0] : aliases[0])
+        let output: Path
+        if outputs != nil, let source = globalProductPlan.objectLibraryCopySources[root],
+           let name = try copiedObjectLibrarySlice(from: source, target: target, scope: scope) {
+            output = root.join(name)
+        } else {
+            output = root
+        }
         let response = output.join("args.resp")
-        var inputs = [output]
+        var inputs = [root]
         if outputs?.contains(response) ?? (directory != nil) {
             // Scripts may declare the individual files rather than the directory.
             // Object changes must trigger a relink even if the response file is unchanged.
@@ -1762,11 +1762,37 @@ extension TaskProducerContext {
         return ObjectLibraryProduct(resolver: library, scope: slice, path: output, inputs: inputs, supplied: directory != nil && (outputs != nil || supplied), aliases: aliases, usesFallback: variantAware && requested != "normal" && variant == "normal")
     }
 
+    /// Copies declare the whole directory. Resolve their contents only after
+    /// assembly has been planned, since the last build may have used different slices.
+    private func copiedObjectLibrarySlice(from source: Path, target: ConfiguredTarget, scope: MacroEvaluationScope) throws -> String? {
+        var source = source
+        var target = target
+        var visited = Set<Path>()
+        copies: while visited.insert(source).inserted {
+            for dependency in globalProductPlan.dependencies(of: target) {
+                let settings = globalProductPlan.getTargetSettings(dependency)
+                guard let variant = settings.objectLibraryVariant(at: source), let outputs = globalProductPlan.plannedProductOutputs[dependency] else { continue }
+                let paths = settings.objectLibraryPaths(for: variant)
+                if let next = paths.filter(outputs.contains).compactMap({ globalProductPlan.objectLibraryCopySources[$0] }).first {
+                    source = next
+                    target = dependency
+                    continue copies
+                }
+                let producer = settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
+                let slice = try producer.objectLibrarySlice(for: scope)
+                return slice.objectLibrarySliceNames.first { name in
+                    paths.contains { outputs.contains($0.join(name)) || outputs.contains($0.join(name).join("args.resp")) }
+                }
+            }
+            return scope.objectLibrarySliceNames.first { hasPrebuiltObjectLibrary(at: source.join($0)) }
+        }
+        return nil
+    }
+
     private func objectLibraryProducer(for file: BuildFile, path: Path, owner: FrameworksPhaseResolver?) -> (target: ConfiguredTarget, settings: Settings, variant: String)? {
         let path = path.normalize()
         func match(_ target: ConfiguredTarget, _ settings: Settings) -> (ConfiguredTarget, Settings, String)? {
-            guard settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib",
-                  let variant = settings.globalScope.evaluate(BuiltinMacros.BUILD_VARIANTS).first(where: { settings.objectLibraryPaths(for: $0).contains(path) }) else { return nil }
+            guard let variant = settings.objectLibraryVariant(at: path) else { return nil }
             return (target, settings, variant)
         }
 
@@ -1951,6 +1977,24 @@ extension ArtifactBundleMetadata.VariantMetadata {
 }
 
 extension MacroEvaluationScope {
+    func objectLibrarySlice(for consumer: MacroEvaluationScope) throws -> MacroEvaluationScope {
+        if evaluate(BuiltinMacros.USE_TRIPLE_INDEXED_SLICES) {
+            return try subscope(bindingTriple: LLVMTriple(consumer.evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE)))
+        }
+        let arch = consumer.evaluate(BuiltinMacros.CURRENT_ARCH)
+        let requested = try subscope(bindingTripleForArch: arch)
+        guard let base = requested.evaluate(BuiltinMacros.COHORT_BASE_ARCH).nilIfEmpty, base != arch else { return requested }
+        return try subscope(bindingTripleForArch: base)
+    }
+
+    /// Prebuilt libraries can use either per-architecture or per-triple directories.
+    var objectLibrarySliceNames: [String] {
+        let arch = evaluate(BuiltinMacros.COHORT_BASE_ARCH).nilIfEmpty ?? evaluate(BuiltinMacros.CURRENT_ARCH)
+        let triple = evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE_UNVERSIONED)
+        let configured = evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED)
+        return [configured, arch, triple].filter { !$0.isEmpty }.removingDuplicates()
+    }
+
     var testAnchorPath: Path {
         evaluate(BuiltinMacros.DERIVED_SOURCES_DIR).join("test_anchor.swift")
     }

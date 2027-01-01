@@ -256,6 +256,11 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
             }
 
             let parameters = BuildParameters(configuration: "Debug", overrides: ["ONLY_ACTIVE_ARCH": "NO"])
+            if directReference {
+                let oldProduct = root.join("Project/build/UninstalledProducts/macosx/Inner_debug.objlib")
+                try tester.fs.createDirectory(oldProduct.dirname, recursive: true)
+                try tester.fs.symlink(oldProduct, target: root.join("removed"))
+            }
             try await tester.fs.writePlist(root.join("Project/Tool.entitlements"), .plDict([:]))
             try await tester.checkBuild(parameters: parameters, runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
                 results.checkNoDiagnostics()

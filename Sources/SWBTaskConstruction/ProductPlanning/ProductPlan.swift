@@ -26,6 +26,11 @@ package protocol GlobalProductPlanDelegate: CoreClientTargetDiagnosticProducingD
 }
 
 extension Settings {
+    func objectLibraryVariant(at path: Path) -> String? {
+        guard globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" else { return nil }
+        return globalScope.evaluate(BuiltinMacros.BUILD_VARIANTS).first { objectLibraryPaths(for: $0).contains(path) }
+    }
+
     func objectLibraryPaths(for variant: String) -> [Path] {
         let scope = globalScope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
         let name = scope.evaluate(BuiltinMacros.EXECUTABLE_PATH)
@@ -52,6 +57,7 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
 
     // Published between planning batches for consumers and postprocessing tasks.
     var plannedProductOutputs: [ConfiguredTarget: Set<Path>] = [:]
+    var objectLibraryCopySources: [Path: Path] = [:]
 
     /// The imparted build properties for each configured target.
     ///

@@ -436,10 +436,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         }
                     } else {
                         if objectLibraryIndices[absolutePath] != nil { continue }
-                        let slice = absolutePath.join(scope.evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED))
-                        if context.hasPrebuiltObjectLibrary(at: slice) {
+                        if let name = scope.objectLibrarySliceNames.first(where: { context.hasPrebuiltObjectLibrary(at: absolutePath.join($0)) }) {
                             objectLibraryAliases = [absolutePath]
-                            absolutePath = slice
+                            absolutePath = absolutePath.join(name)
                         }
                     }
                 } else if variantAware, let reference {
@@ -505,7 +504,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     if referenceTarget.usesSwift(context: context, objectLibrary: library) {
                         isKnownToUseSwift = true
                         // TODO: Possibly this algorithm should move to looking at TARGET_TRIPLES rather than ARCHS, but there is likely some work to do there as initial exploration indicated that the Settings object for the referenceTarget ended up with a surprising set of triples (for the same set of architectures). But this likely won't be necessary until there are clients using triples (rather than component inputs) which go through this code path.
-                        var architectures = scope.evaluate(BuiltinMacros.ARCHS)
+                        // Each object library already represents one producer slice, which can
+                        // also serve a different architecture in its cohort.
+                        var architectures = objectLibraryScope == nil ? scope.evaluate(BuiltinMacros.ARCHS) : [scope.evaluate(BuiltinMacros.CURRENT_ARCH)]
                         var processedArchitectures: Set<String> = []
                         while !architectures.isEmpty {
                             let originalArch = architectures.removeFirst()
@@ -515,11 +516,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                             processedArchitectures.insert(originalArch)
                             let scope: MacroEvaluationScope
                             do {
-                                if let objectLibraryScope, objectLibraryScope.evaluate(BuiltinMacros.CURRENT_ARCH) == originalArch {
-                                    scope = objectLibraryScope
-                                } else {
-                                    scope = try (objectLibraryScope ?? settings.globalScope).subscope(bindingTripleForArch: originalArch)
-                                }
+                                scope = try objectLibraryScope ?? settings.globalScope.subscope(bindingTripleForArch: originalArch)
                             } catch {
                                 let project = context.workspaceContext.workspace.project(for: referenceTarget)
                                 context.error("Internal error: \(error) creating triple for arch '\(originalArch)' for referenced target '\(referenceTarget.name)' in project '\(project.name)' in SourcesTaskProducer.computeLibraries().")
@@ -532,13 +529,14 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                                 continue
                             }
                             // Binding the architecture may change how we evaluate $(ARCHS). Ensure we process any new architectures.
-                            for potentiallyNewArch in scope.evaluate(BuiltinMacros.ARCHS) {
-                                if !processedArchitectures.contains(potentiallyNewArch) {
-                                    architectures.append(potentiallyNewArch)
+                            if objectLibraryScope == nil {
+                                for potentiallyNewArch in scope.evaluate(BuiltinMacros.ARCHS) {
+                                    if !processedArchitectures.contains(potentiallyNewArch) {
+                                        architectures.append(potentiallyNewArch)
+                                    }
                                 }
                             }
-                            // Recompute arch as it will be interpolated in settings below, in case binding the architecture condition produced a value other than the original literal.
-                            let arch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
+                            let arch = objectLibraryScope == nil ? scope.evaluate(BuiltinMacros.CURRENT_ARCH) : originalArch
                             if arch == "undefined_arch" {
                                 // If we end up with an undefined architecture here, the settings we use to compute the
                                 // AST path and additional linker args below will be incorrect. This state is undesirable,

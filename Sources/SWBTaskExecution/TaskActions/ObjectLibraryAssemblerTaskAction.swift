@@ -53,7 +53,7 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
             let fs = executionDelegate.fs
             if fs.isDirectory(options.output) {
                 try fs.removeDirectory(options.output)
-            } else if fs.exists(options.output) {
+            } else if fs.exists(options.output) || fs.isSymlink(options.output) {
                 try fs.remove(options.output)
             }
             var inputs = options.inputs[...]
