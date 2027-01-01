@@ -341,6 +341,10 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         return dSYM && !["staticlib", "mh_object", "objectlib"].contains(scope.evaluate(BuiltinMacros.MACH_O_TYPE))
     }
 
+    private func isObjectInput(_ fileType: FileTypeSpec) -> Bool {
+        fileType.conformsTo(identifier: "compiled.mach-o.objfile") || fileType.conformsTo(identifier: "compiled.object-library")
+    }
+
     /// Emit a warning when a static-library dependency does not build the variant the consumer is
     /// being built for, so the linker will silently fall back to the un-varianted product.
     private func warnIfVariantMissingFromStaticDep(buildFile: BuildFile, fileType: FileTypeSpec, scope: MacroEvaluationScope) {
@@ -353,7 +357,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
         // Only warn for statically-linked dependencies
         let isStaticInput = fileType.conformsTo(context.lookupFileType(identifier: "archive.ar")!)
-            || fileType.conformsTo(context.lookupFileType(identifier: "compiled.mach-o.objfile")!)
+            || isObjectInput(fileType)
         guard isStaticInput else { return }
 
         // Only warn for dependencies built in the same current build graph
@@ -403,11 +407,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     (_, settingsForRef, absolutePath, fileType) = try self.context.resolveBuildFileReference(buildFile)
 
                     if scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING) {
-                        // Ld's `-image_suffix` selects the variant-suffixed sibling for static
-                        // archives linked with `-l`, but not for object files (which are always
-                        // passed to ld by absolute path). Re-resolve object files in the consumer's
-                        // variant so the producer's `$(EXECUTABLE_VARIANT_SUFFIX)` is picked up.
-                        if fileType.conformsTo(context.lookupFileType(identifier: "compiled.mach-o.objfile")!) {
+                        // Object files and object library response files are passed by absolute
+                        // path, so the linker's image suffix cannot select the producer's variant.
+                        if isObjectInput(fileType) {
                             let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
                             (_, settingsForRef, absolutePath, fileType) = try self.context.resolveBuildFileReference(buildFile, inVariant: variant)
                         }
@@ -1204,11 +1206,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     }
                 }
 
-                // Insert the object files present in the framework build phase to the linker inputs.
-                let staticallyLinkedItemsInFrameworkPhase = librariesToLink.filter{ [.object, .static, .objectLibrary].contains($0.kind) }
-                // Only add the object files as explicit input nodes here because libraries found via search paths will be tracked using dependency info files.
-                let objectsInFrameworksPhase = librariesToLink.filter{ $0.kind == .object }
-                linkerInputNodes.append(contentsOf: objectsInFrameworksPhase.map{ $0.path }.map(context.createNode))
+                // Only individual objects go on the file list. Each linker handles object library response files.
+                let objectsInFrameworksPhase = librariesToLink.filter { $0.kind == .object || $0.kind == .objectLibrary }
+                linkerInputNodes.append(contentsOf: objectsInFrameworksPhase.filter { $0.kind == .object }.map { context.createNode($0.path) })
 
                 if !SWBFeatureFlag.enableLinkerInputsFromLibrarySpecifiers.value {
                     // If this flag isn't enabled we still want the dylib to be a dependency for this task.
@@ -1222,26 +1222,26 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 let additionalLinkerOrderingInputs = librariesToLink.flatMap { $0.explicitDependencies.map(context.createNode) }
 
                 // If there is at least one object file that was built using Swift, ensure the Swift tool is present in the used tools to allow linker spec to add swift specific linker arguments.
-                if librariesToLink.filter({ $0.kind == .object || $0.kind == .objectLibrary }).contains(where: { $0.isKnownToUseSwift }), !usedTools.keys.contains(context.swiftCompilerSpec) {
+                if objectsInFrameworksPhase.contains(where: { $0.isKnownToUseSwift }), !usedTools.keys.contains(context.swiftCompilerSpec) {
                     usedTools[context.swiftCompilerSpec] = [context.lookupFileType(identifier: "compiled.mach-o.objfile")!]
                 }
 
                 // Decide if a link task should be constructed. This is unfortunately very complicated.
+                let hasObjectInputs = !linkerInputNodes.isEmpty || !objectsInFrameworksPhase.isEmpty
                 let createLinkerTask: Bool
                 // First check if we are merging libraries because the binary needs to either reexport or merge its mergeable libraries. If so, we may need to link even in the installAPI action.
                 if scope.evaluate(BuiltinMacros.MERGE_LINKED_LIBRARIES) {
                     if components.contains("build") {
                         createLinkerTask = true
                     } else {
-                        // This checks only `linkerInputNodes` and ignores `staticallyLinkedItemsInFrameworkPhase` largely for historical compatibility.
-                        createLinkerTask = !linkerInputNodes.isEmpty
+                        createLinkerTask = hasObjectInputs
                     }
                 // Otherwise, we should not link in installAPI.
                 } else if isForAPI {
                     createLinkerTask = false
                 // If we're not merging libraries and this isn't installAPI, link if we have inputs.
-                } else if !linkerInputNodes.isEmpty || !staticallyLinkedItemsInFrameworkPhase.isEmpty {
-                    if linkerInputNodes.isEmpty && objectsInFrameworksPhase.isEmpty && context.project?.isPackage != true {
+                } else if hasObjectInputs || librariesToLink.contains(where: { $0.kind == .static }) {
+                    if !hasObjectInputs && context.project?.isPackage != true {
                         // Compatibility hack for existing Xcode projects
                         context.warning("Target '\(context.configuredTarget?.target.name ?? "<unknown>")' contains a non-empty linked libraries phase, but it contains no object files, and no sources are being compiled. For compatibility, no binary will be produced. Remove unused entries in the linked libraries phase to suppress this warning.")
                         createLinkerTask = false

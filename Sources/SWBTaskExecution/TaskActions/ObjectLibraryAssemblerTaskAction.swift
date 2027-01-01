@@ -20,7 +20,7 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
     }
 
     private struct Options: ParsableArguments {
-        @Argument var inputs: [Path]
+        @Argument var inputs: [String]
         @Option var output: Path
         @Option var linkerResponseFileFormat: ResponseFileFormat
     }
@@ -34,6 +34,7 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
     ) async -> CommandResult {
         do {
             let options = try Options.parse(Array(task.commandLineAsStrings.dropFirst()))
+            let inputs = try ResponseFiles.expandResponseFiles(options.inputs, fileSystem: executionDelegate.fs, relativeTo: task.workingDirectory, format: options.linkerResponseFileFormat)
             try? executionDelegate.fs.remove(options.output)
             try executionDelegate.fs.createDirectory(options.output, recursive: true)
 
@@ -41,8 +42,8 @@ public final class ObjectLibraryAssemblerTaskAction: TaskAction {
             var nextSuffixByName: [String: Int] = [:]
             var inputsWithDestinations: [(source: Path, destination: String)] = []
 
-            // Process each input to determine its destination name
-            for input in options.inputs {
+            for argument in inputs {
+                let input = Path(argument)
                 // Always use lowercase basenames to avoid collisions on case-insensitive filesystems
                 let basename = Path(input.basename.lowercased())
                 var destinationName = basename.str

@@ -164,6 +164,63 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
         }
     }
 
+    @Test(.requireSDKs(.macOS))
+    func nestedObjectLibraries() async throws {
+        try await withTemporaryDirectory { tmpDirPath in
+            let root = tmpDirPath.join("Object Libraries")
+            let project = TestProject(
+                "Project",
+                groupTree: TestGroup("Sources", children: [TestFile("main.c"), TestFile("value.c")]),
+                buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: [
+                    "PRODUCT_NAME": "$(TARGET_NAME)",
+                    "CODE_SIGNING_ALLOWED": "NO",
+                    "BUILD_VARIANTS": "normal debug",
+                    "ENABLE_VARIANT_AWARE_STATIC_LINKING": "YES",
+                ])],
+                targets: [
+                    TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
+                        TestSourcesBuildPhase([]),
+                        TestFrameworksBuildPhase([TestBuildFile(.target("Outer"))]),
+                    ], dependencies: ["Outer"]),
+                    TestStandardTarget("Outer", type: .objectLibrary, buildPhases: [
+                        TestSourcesBuildPhase(["main.c"]),
+                        TestFrameworksBuildPhase([TestBuildFile(.target("Inner"))]),
+                    ], dependencies: ["Inner"], productReferenceName: "$(EXECUTABLE_NAME)"),
+                    TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [
+                        TestSourcesBuildPhase(["value.c"]),
+                    ], productReferenceName: "$(EXECUTABLE_NAME)"),
+                ])
+            let workspace = TestWorkspace("Test", sourceRoot: root, projects: [project])
+            let tester = try await BuildOperationTester(getCore(), workspace, simulated: false)
+            try await tester.fs.writeFileContents(root.join("Project/main.c")) {
+                $0 <<< "int value(void); int main(void) { return value(); }\n"
+            }
+            try await tester.fs.writeFileContents(root.join("Project/value.c")) {
+                $0 <<< "int value(void) { return 0; }\n"
+            }
+
+            try await tester.checkBuild(runDestination: .macOS, persistent: true) { results in
+                results.checkNoDiagnostics()
+                results.checkTask(.matchTargetName("Outer"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("debug")) { task in
+                    task.checkCommandLineMatches([.anySequence, .suffix("/Inner_debug.objlib/args.resp"), .anySequence])
+                }
+                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
+                    task.checkCommandLineMatches([.anySequence, .suffix("/Outer_debug.objlib/args.resp"), .anySequence])
+                }
+            }
+            try await tester.checkNullBuild(runDestination: .macOS, persistent: true)
+
+            try await tester.fs.writeFileContents(root.join("Project/value.c")) {
+                $0 <<< "int value(void) { return 42; }\n"
+            }
+            try await tester.checkBuild(runDestination: .macOS, persistent: true) { results in
+                results.checkNoDiagnostics()
+                results.checkTaskExists(.matchTargetName("Outer"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
+                results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal"))
+            }
+        }
+    }
+
     @Test(.requireSDKs(.host))
     func consumingObjectLibrary_libtool() async throws {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in
