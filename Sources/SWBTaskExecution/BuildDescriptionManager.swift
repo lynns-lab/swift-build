@@ -123,8 +123,8 @@ package final class BuildDescriptionManager: Sendable {
     private let memoryCache: SWBMutex<MemoryCache>
 
     /// Generating a description writes its manifest before publishing it in memory. Only one
-    /// request may load or regenerate the same signature at a time, even under cache pressure.
-    private let loadQueues = ScopedKeepAliveCache(Cache<BuildDescriptionSignature, AsyncOperationQueue>())
+    /// request may regenerate the same signature at a time, even under cache pressure.
+    private let generationQueues = ScopedKeepAliveCache(Cache<BuildDescriptionSignature, AsyncOperationQueue>())
 
     /// The last build plan request. Used to generate a diff of the current plan for debugging purposes.
     private let lastBuildPlanRequest: SWBMutex<BuildPlanRequest?> = .init(nil)
@@ -435,26 +435,42 @@ package final class BuildDescriptionManager: Sendable {
             if let cached, request.retain {
                 releaseBuildDescription(id: cached.ID)
             }
-            do {
-                (buildDescription, source) = try await loadQueues.keepAlive {
-                    let queue = loadQueues.getOrInsert(signature) { AsyncOperationQueue(concurrentTasks: 1) }
-                    return try await queue.withOperation {
-                        let loaded: (buildDescription: BuildDescription, source: BuildDescriptionRetrievalSource)
-                        if let replacement = memoryCache.withLock({ $0[signature] }), replacement !== cached, replacement.isValidFor(request: request, managerFS: fs) {
-                            loaded = (replacement, .inMemoryCache)
-                        } else {
-                            loaded = try await constructionDelegate.withActivity(ruleInfo: "CreateBuildDescription", executionDescription: "Create build description", signature: signature, target: nil, parentActivity: nil) { activity in
-                                try await ActivityID.$buildDescriptionActivity.withValue(activity) {
-                                    try await loadBuildDescription(request: request, signature: signature, onDiskPath: buildDescriptionPath, clientDelegate: clientDelegate, constructionDelegate: constructionDelegate, activity: activity)
-                                }
-                            }
-                        }
+            func loadAndStore() async throws -> (BuildDescription, BuildDescriptionRetrievalSource) {
+                let loaded = try await constructionDelegate.withActivity(ruleInfo: "CreateBuildDescription", executionDescription: "Create build description", signature: signature, target: nil, parentActivity: nil) { activity in
+                    try await ActivityID.$buildDescriptionActivity.withValue(activity) {
+                        try await loadBuildDescription(request: request, signature: signature, onDiskPath: buildDescriptionPath, clientDelegate: clientDelegate, constructionDelegate: constructionDelegate, activity: activity)
+                    }
+                }
 
-                        // Perform potentially costly evictions at elevated priority.
-                        await _Concurrency.Task(priority: .userInitiated) {
-                            memoryCache.withLock { $0.store(loaded.buildDescription, for: request) }
-                        }.value
+                // Perform potentially costly evictions at elevated priority.
+                return await _Concurrency.Task(priority: .userInitiated) {
+                    memoryCache.withLock { cache in
+                        // An ID lookup can read the old file while a new generation publishes its result.
+                        if request.isForCachedOnly, let current = cache[signature], current !== cached, current.isValidFor(request: request, managerFS: fs) {
+                            if request.retain { cache.retain(current) }
+                            return (current, .inMemoryCache)
+                        }
+                        cache.store(loaded.buildDescription, for: request)
                         return loaded
+                    }
+                }.value
+            }
+
+            do {
+                if request.isForCachedOnly {
+                    // The service handles ID queries inline. Generation may need a response
+                    // from the same connection before it can complete.
+                    (buildDescription, source) = try await loadAndStore()
+                } else {
+                    (buildDescription, source) = try await generationQueues.keepAlive {
+                        let queue = generationQueues.getOrInsert(signature) { AsyncOperationQueue(concurrentTasks: 1) }
+                        return try await queue.withOperation {
+                            if let replacement = memoryCache.withLock({ $0[signature] }), replacement !== cached, replacement.isValidFor(request: request, managerFS: fs) {
+                                memoryCache.withLock { $0.store(replacement, for: request) }
+                                return (replacement, .inMemoryCache)
+                            }
+                            return try await loadAndStore()
+                        }
                     }
                 }
             } catch is CancellationError {
