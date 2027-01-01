@@ -22,6 +22,43 @@ import SWBTaskExecution
 
 @Suite
 fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
+    @Test(.requireSDKs(.macOS))
+    func nestedPackageParameters() async throws {
+        let settings = ["PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGNING_ALLOWED": "NO", "GENERATE_INFOPLIST_FILE": "YES"]
+        let app = TestProject("App", groupTree: TestGroup("Sources", children: [TestFile("main.c")]), buildConfigurations: [
+            TestBuildConfiguration("Release", buildSettings: settings),
+        ], targets: [
+            TestStandardTarget("App", type: .application, buildPhases: [
+                TestSourcesBuildPhase(["main.c"]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Parent"))]),
+            ], dependencies: ["Parent"]),
+        ])
+        let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("Vendor.framework")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: settings),
+            TestBuildConfiguration("Release", buildSettings: settings),
+        ], targets: [
+            TestPackageProductTarget("Parent", frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("Nested"))]), dependencies: ["Nested"]),
+            TestPackageProductTarget("Nested", frameworksBuildPhase: TestFrameworksBuildPhase([
+                TestBuildFile(.namedReference(name: "Vendor.objlib", fileTypeIdentifier: "compiled.object-library"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")]),
+                TestBuildFile(.file("Vendor.framework"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")]),
+            ])),
+        ])
+        let tester = try await BuildOperationTester(getCore(), TestWorkspace("Test", projects: [app, package]), simulated: true)
+        let release = BuildParameters(configuration: "Release")
+        let targets = tester.workspace.projects.flatMap { $0.targets }.map { target in
+            BuildRequest.BuildTargetInfo(parameters: target.name == "Nested" ? BuildParameters(configuration: "Debug") : release, target: target)
+        }
+        let request = BuildRequest(parameters: release, buildTargets: targets, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
+        try await tester.checkBuildDescription(release, runDestination: .macOS, buildRequest: request) { results in
+            results.checkTask(.matchTargetName("App"), .matchRuleType("Ld")) { task in
+                task.checkCommandLineMatches([.anySequence, .suffix("/Vendor.objlib/args.resp"), .anySequence])
+                task.checkCommandLineContains(["-framework", "Vendor"])
+            }
+            results.checkTaskExists(.matchTargetName("App"), .matchRuleType("Copy"), .matchRuleItemBasename("Vendor.framework"))
+            results.checkNoDiagnostics()
+        }
+    }
+
     @Test(.requireSDKs(.host))
     func objectLibraryBasics() async throws {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in

@@ -261,7 +261,7 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 TestCustomTask(commandLine: ["cp", "-R", "Prebuilt.objlib", "$(TARGET_BUILD_DIR)/Custom_debug.objlib"], environment: [:], workingDirectory: "$(PROJECT_DIR)", executionDescription: "Install debug objects", inputs: [], outputs: ["$(TARGET_BUILD_DIR)/Custom_debug.objlib"], enableSandboxing: false, preparesForIndexing: false),
             ]),
             TestStandardTarget("Copied", type: .objectLibrary, buildConfigurations: [
-                TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO", "DEPLOYMENT_LOCATION": "YES"]),
+                TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO", "DEPLOYMENT_LOCATION": "YES", "DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS": "YES"]),
             ], buildPhases: [TestSourcesBuildPhase([]), TestCopyFilesBuildPhase([TestBuildFile(.file("Copied.objlib"))], destinationSubfolder: .builtProductsDir, onlyForDeployment: false)]),
             TestStandardTarget("Named", type: .objectLibrary, buildConfigurations: [
                 TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO"]),

@@ -30,7 +30,9 @@ extension Settings {
         let scope = globalScope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
         let name = scope.evaluate(BuiltinMacros.EXECUTABLE_PATH)
         let product = globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(name).normalize()
-        if globalScope.evaluate(BuiltinMacros.DEPLOYMENT_LOCATION), !globalScope.evaluate(BuiltinMacros.DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS) {
+        // A copy or script can write directly to BUILT_PRODUCTS_DIR even when
+        // the deployment symlink is disabled.
+        if globalScope.evaluate(BuiltinMacros.DEPLOYMENT_LOCATION) {
             return [product, scope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(name).normalize()]
         }
         return [product]

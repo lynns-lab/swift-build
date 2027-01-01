@@ -39,12 +39,13 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
         }
 
         func recursiveBuildFilesForPackageProducts(phase: BuildPhaseWithBuildFiles) -> [BuildFile] {
-            var phases: [(BuildPhaseWithBuildFiles, Target?)] = [(phase, nil)]
+            var phases: [(BuildPhaseWithBuildFiles, Target?, FrameworksPhaseResolver?)] = [(phase, nil, nil)]
             var enqueuedPhaseGUIDs: Set<String> = []
             var buildFiles: [BuildFile] = []
-            while let (phase, owner) = phases.first {
+            while let (phase, owner, parent) = phases.first {
                 phases.removeFirst()
-                lazy var phaseScope = owner.map { context.settingsForProductReferenceTarget($0, parameters: context.settings.parameters).globalScope } ?? scope
+                lazy var resolver = owner.map { context.packageResolver(for: $0, from: parent, scope: scope) }
+                lazy var phaseScope = resolver?.scope ?? scope
                 for file in phase.buildFiles {
                     let conditional = !file.platformFilters.isEmpty || !file.buildConfigurationFilters.isEmpty
                     if conditional {
@@ -69,14 +70,14 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
                             }
 
                             if !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                                phases.append((frameworksBuildPhase, target))
+                                phases.append((frameworksBuildPhase, target, resolver))
                                 enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
                             }
                             continue
                         }
                         // If this references a standard target from a package, it could also reference additional frameworks.
                         if context.workspaceContext.workspace.project(for: target).isPackage, let target = target as? StandardTarget, let frameworksBuildPhase = target.frameworksBuildPhase, !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                            phases.append((frameworksBuildPhase, target))
+                            phases.append((frameworksBuildPhase, target, resolver))
                             enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
                         }
                     }

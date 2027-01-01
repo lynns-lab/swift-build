@@ -20,6 +20,39 @@ import Foundation
 
 @Suite
 fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
+    @Test(.requireSDKs(.macOS))
+    func packageToolWithStaticXCFramework() async throws {
+        let project = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("Support.xcframework")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: [
+                "PRODUCT_NAME": "$(TARGET_NAME)",
+                "CODE_SIGN_IDENTITY": "-",
+                "DEPLOYMENT_LOCATION": "YES",
+                "ARCHS": "arm64",
+            ]),
+        ], targets: [
+            TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
+                TestSourcesBuildPhase([]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Support"))]),
+            ], dependencies: ["Support"]),
+            TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase(["Support.xcframework"])),
+        ])
+        let core = try await getCore()
+        let tester = try TaskConstructionTester(core, TestWorkspace("Test", projects: [project]))
+        let fs = PseudoFS()
+        let path = tester.workspace.projects[0].sourceRoot.join("Support.xcframework")
+        try fs.createDirectory(path, recursive: true)
+        let archive = try XCFramework(version: Version(1, 0), libraries: [
+            XCFramework.Library(libraryIdentifier: "macos-arm64", supportedPlatform: "macos", supportedArchitectures: ["arm64"], platformVariant: nil, libraryPath: Path("libSupport.a"), binaryPath: Path("libSupport.a"), headersPath: nil),
+        ])
+        try await XCFrameworkTestSupport.writeXCFramework(archive, fs: fs, path: path, infoLookup: core)
+        await tester.checkBuild(BuildParameters(configuration: "Debug"), runDestination: .macOS, fs: fs) { results in
+            results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"))
+            results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("SymLink"), .matchRuleItemBasename("Tool"))
+            results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("CodeSign"), .matchRuleItemBasename("Tool"))
+            results.checkNoDiagnostics()
+        }
+    }
+
     @Test(.requireSDKs(.macOS, .iOS))
     func basicXCFrameworkUsage() async throws {
         let testProject = TestProject(

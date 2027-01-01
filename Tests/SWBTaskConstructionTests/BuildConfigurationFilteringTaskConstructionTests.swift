@@ -139,7 +139,7 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
                     "CODE_SIGNING_ALLOWED": "NO",
                     "GENERATE_INFOPLIST_FILE": "YES",
                     "PRODUCT_NAME": "$(TARGET_NAME)",
-                    "EXCLUDED_SOURCE_FILE_NAMES": "Excluded.framework",
+                    "EXCLUDED_SOURCE_FILE_NAMES": "Excluded.framework OmittedDynamic.framework",
                     "SDKROOT": runDestination.sdk,
                     "SWIFT_EXEC": swiftCompilerPath.str,
                     "SWIFT_VERSION": "5.0",
@@ -198,11 +198,19 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
                         TestBuildFile(.target("HeaderRule")),
                         TestBuildFile(.target("Excluded"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
                         TestBuildFile(.target("PkgFwkA"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
+                        TestBuildFile(.target("PackageProduct::Omitted"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
                         TestBuildFile(.target("PackageProduct::ReleaseOnly"), buildConfigurationFilters: BuildConfigurationFilter.releaseFilters),
                         TestBuildFile(.target("PkgFwkB"), buildConfigurationFilters: BuildConfigurationFilter.releaseFilters),
                     ]),
-                    dependencies: ["HeaderRule", "Excluded", "PkgFwkA", "PkgFwkB", "PackageProduct::ReleaseOnly"]
+                    dependencies: ["HeaderRule", "Excluded", "PkgFwkA", "PkgFwkB", "PackageProduct::Omitted", "PackageProduct::ReleaseOnly"]
                 ),
+                TestPackageProductTarget(
+                    "PackageProduct::Omitted",
+                    frameworksBuildPhase: TestFrameworksBuildPhase([]),
+                    dynamicTargetVariantName: "OmittedDynamic",
+                    buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["PACKAGE_BUILD_DYNAMICALLY": "YES"])]
+                ),
+                TestStandardTarget("OmittedDynamic", type: .framework, buildPhases: [TestSourcesBuildPhase(["PkgFwkBSource.m"])]),
                 TestPackageProductTarget(
                     "PackageProduct::ReleaseOnly",
                     frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("PkgFwkB"))]),
@@ -253,6 +261,7 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
             results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("Excluded.framework")))
             results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("PkgFwkB.framework")))
             results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("ReleaseOnlyDynamic.framework")))
+            results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("OmittedDynamic.framework")))
         }
     }
 }

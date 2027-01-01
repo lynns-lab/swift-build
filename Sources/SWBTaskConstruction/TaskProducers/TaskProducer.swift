@@ -882,7 +882,7 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
 
         let context = BuildFilesProcessingContext(scope)
 
-        if hasObjectProducingSources(sourcesBuildPhase, scope: scope, filters: context) {
+        if hasObjectProducingSources(sourcesBuildPhase, scope: scope, filters: context, rules: buildRuleSet) {
             return true
         }
 
@@ -896,6 +896,11 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
             if type.conformsTo(identifier: "compiled.object-library") { return true }
             guard settings.project?.isPackage == true else { return false }
             if type.conformsTo(identifier: "archive.ar") { return true }
+            if type.conformsTo(identifier: "wrapper.xcframework"),
+               let path = try? resolver.resolveBuildFileReference(item.file).absolutePath,
+               let framework = try? globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: path) {
+                return framework.findLibrary(sdk: sdk, sdkVariant: sdkVariant, architectures: scope.evaluate(BuiltinMacros.ARCHS))?.libraryType == .staticLibrary
+            }
             guard type.conformsTo(identifier: "wrapper.artifactbundle"),
                   let path = try? resolver.resolveBuildFileReference(item.file).absolutePath,
                   let metadata = try? globalProductPlan.artifactBundleMetadataCache.getOrInsert(path, { try ArtifactBundleMetadata.parse(at: path, fileSystem: self.fs) }) else { return false }
@@ -1686,7 +1691,7 @@ extension TaskProducerContext {
         let variant = explicitVariant ?? (variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal")
         let variantScope = producer.subscope(binding: BuiltinMacros.variantCondition, to: variant)
         let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
-        let library = FrameworksPhaseResolver(context: self, settings: settings, filePathResolver: FilePathResolver(scope: slice), producer: target)
+        let library = FrameworksPhaseResolver(context: self, settings: settings, scope: slice, producer: target)
         var aliases = settings.objectLibraryPaths(for: variant)
         let outputs = globalProductPlan.plannedProductOutputs[target]
         let standard = target.target as? StandardTarget
@@ -1762,6 +1767,19 @@ extension TaskProducerContext {
         return nil
     }
 
+    func packageResolver(for target: Target, from parent: FrameworksPhaseResolver?, scope: MacroEvaluationScope) -> FrameworksPhaseResolver {
+        let client: any BuildFileResolution = parent ?? self
+        let settings = client.settingsForProductReferenceTarget(target, parameters: client.settings.parameters)
+        var packageScope = settings.globalScope
+        for condition in [BuiltinMacros.variantCondition, BuiltinMacros.archCondition, BuiltinMacros.normalizedUnversionedTripleCondition] {
+            if let value = scope.values(for: condition)?.first {
+                packageScope = packageScope.subscope(binding: condition, to: value)
+            }
+        }
+        let producer = ConfiguredTarget(parameters: settings.parameters, target: target)
+        return FrameworksPhaseResolver(context: self, settings: settings, scope: packageScope, producer: producer)
+    }
+
     /// Compute the flattened list of build files from the frameworks build phase after expanding package product targets.
     private func computeFlattenedFrameworksPhaseBuildFiles(_ buildFilesContext: BuildFilesProcessingContext, scope: MacroEvaluationScope, in owner: FrameworksPhaseResolver? = nil) -> [FrameworksPhaseInput] {
         let root: any BuildFileResolution = owner ?? self
@@ -1777,30 +1795,14 @@ extension TaskProducerContext {
         var seenReferenceGUIDs = Set<String>()
 
         // Process the worklist.
-        func visit(_ phase: FrameworksBuildPhase, of phaseOwner: Target) {
+        func visit(_ phase: FrameworksBuildPhase, of phaseOwner: Target, from parent: FrameworksPhaseResolver?) {
             // If we have already visited this, we are done.
             guard visitedPhases.insert(Ref(phase)).inserted else { return }
 
             // Add entries for each item, if it is either unique or it is the top-level phase.
             let isTopLevel = phase === frameworksPhase
-            lazy var packageSettings = root.settingsForProductReferenceTarget(phaseOwner, parameters: root.settings.parameters)
-            lazy var packageScope: MacroEvaluationScope = {
-                var result = packageSettings.globalScope
-                for condition in [BuiltinMacros.variantCondition, BuiltinMacros.archCondition, BuiltinMacros.normalizedUnversionedTripleCondition] {
-                    if let value = scope.values(for: condition)?.first {
-                        result = result.subscope(binding: condition, to: value)
-                    }
-                }
-                return result
-            }()
-            lazy var packageFilters = BuildFilesProcessingContext(packageScope)
-            lazy var packageOwner: FrameworksPhaseResolver = {
-                let settings = packageSettings
-                let producer = root.configuredTarget.flatMap {
-                    globalProductPlan.dependencies(of: $0).filter { $0.target === phaseOwner }.only
-                } ?? ConfiguredTarget(parameters: settings.parameters, target: phaseOwner)
-                return FrameworksPhaseResolver(context: self, settings: settings, filePathResolver: FilePathResolver(scope: packageScope), producer: producer)
-            }()
+            lazy var packageOwner = packageResolver(for: phaseOwner, from: parent, scope: scope)
+            lazy var packageFilters = BuildFilesProcessingContext(packageOwner.scope)
             for buildFile in phase.buildFiles {
                 let conditional = !buildFile.platformFilters.isEmpty || !buildFile.buildConfigurationFilters.isEmpty
                 let filters = !isTopLevel && conditional ? packageFilters : buildFilesContext
@@ -1817,12 +1819,12 @@ extension TaskProducerContext {
                 if case .targetProduct(let guid) = buildFile.buildableItem,
                    case let target as PackageProductTarget = workspaceContext.workspace.target(for: guid),
                    let frameworksBuildPhase = target.frameworksBuildPhase {
-                    if globalProductPlan.dynamicallyBuildingTargets.contains(target) {
-                        result.append((buildFile, owner, nil))
-                    } else {
-                        visit(frameworksBuildPhase, of: target)
+                    if !globalProductPlan.dynamicallyBuildingTargets.contains(target) {
+                        visit(frameworksBuildPhase, of: target, from: isTopLevel ? owner : packageOwner)
+                        continue
                     }
-                    continue
+                    // Dynamic variants are linked as frameworks and must pass
+                    // the same filename exclusions as other linked products.
                 }
 
                 // Keep the declaring project when flattening references to object libraries.
@@ -1868,7 +1870,7 @@ extension TaskProducerContext {
                     // NOTE: This is a little gross, it might be nicer to simply make this a property of a package specific library target (or even the default behavior for static libraries and object files!)
                     if case let target as StandardTarget = workspaceContext.workspace.target(for: guid) {
                         if target.productTypeIdentifier == "com.apple.product-type.library.static" || target.productTypeIdentifier == "com.apple.product-type.objfile", let phase = target.frameworksBuildPhase {
-                            visit(phase, of: target)
+                            visit(phase, of: target, from: packageOwner)
                         }
                     }
                 case .namedReference:
@@ -1876,7 +1878,7 @@ extension TaskProducerContext {
                 }
             }
         }
-        visit(frameworksPhase, of: rootTarget)
+        visit(frameworksPhase, of: rootTarget, from: owner)
 
         return result
     }
@@ -1927,6 +1929,15 @@ struct FrameworksPhaseResolver: BuildFileResolution {
     let settings: Settings
     let filePathResolver: FilePathResolver
     let producer: ConfiguredTarget
+    let scope: MacroEvaluationScope
+
+    init(context: TaskProducerContext, settings: Settings, scope: MacroEvaluationScope, producer: ConfiguredTarget) {
+        self.context = context
+        self.settings = settings
+        self.scope = scope
+        self.filePathResolver = FilePathResolver(scope: scope)
+        self.producer = producer
+    }
 
     // A scoped request can read an existing library without scheduling its producer.
     var configuredTarget: ConfiguredTarget? {
@@ -1947,13 +1958,16 @@ extension BuildFileResolution {
         return try? resolveBuildFileReference(file).fileType
     }
 
-    fileprivate func hasObjectProducingSources(_ sources: SourcesBuildPhase, scope: MacroEvaluationScope, filters: BuildFilesProcessingContext) -> Bool {
+    fileprivate func hasObjectProducingSources(_ sources: SourcesBuildPhase, scope: MacroEvaluationScope, filters: BuildFilesProcessingContext, rules: (any BuildRuleSet)? = nil) -> Bool {
         sources.buildFiles.contains { file in
             guard let input = try? resolveBuildFileReference(file) else { return false }
             guard input.fileType.identifier != "sourcecode.applescript",
                   !filters.isExcluded(input.absolutePath, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters) else { return false }
-            // Products of custom header rules are resolved from planned or existing outputs.
-            return !input.fileType.conformsToAny(workspaceContext.core.specRegistry.headerFileTypes)
+            guard input.fileType.conformsToAny(workspaceContext.core.specRegistry.headerFileTypes) else { return true }
+            // installAPI runs rules that can generate sources without linking a binary.
+            guard let rules, scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("api") else { return false }
+            let candidate = FileToBuild(absolutePath: input.absolutePath, fileType: input.fileType, buildFile: file)
+            return rules.match(candidate, scope).action?.supportsInstallAPI == true
         } || scope.generatesTestSources(filters, globalScope: settings.globalScope) || scope.generatesAppleGenericVersioningFile(filters) || scope.generatesKernelExtensionModuleInfoFile(filters, settings, sources)
     }
 
