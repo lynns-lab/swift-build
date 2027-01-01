@@ -19,7 +19,7 @@ public import SWBMacro
 public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType, IbtoolCompilerSupport, @unchecked Sendable {
     public static let identifier = "com.apple.compilers.assetcatalog"
 
-    private func constructAssetPackOutputSpecificationsTask(catalogInputs inputs: [FileToBuild], _ cbc: CommandBuildContext, _ delegate: any TaskGenerationDelegate) async -> Path? {
+    private func constructAssetPackOutputSpecificationsTask(catalogInputs inputs: [FileToBuild], preparesForIndexing: Bool, _ cbc: CommandBuildContext, _ delegate: any TaskGenerationDelegate) async -> Path? {
         guard cbc.scope.evaluate(BuiltinMacros.ENABLE_ON_DEMAND_RESOURCES) else { return nil }
 
         for input in inputs {
@@ -50,7 +50,7 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
             return nil
         }
 
-        cbc.producer.writeFileSpec.constructFileTasks(CommandBuildContext(producer: cbc.producer, scope: cbc.scope, inputs: [], output: path), delegate, contents: ByteString(data), permissions: nil, preparesForIndexing: false, additionalTaskOrderingOptions: [.immediate, .ignorePhaseOrdering])
+        cbc.producer.writeFileSpec.constructFileTasks(CommandBuildContext(producer: cbc.producer, scope: cbc.scope, inputs: [], output: path), delegate, contents: ByteString(data), permissions: nil, preparesForIndexing: preparesForIndexing, additionalTaskOrderingOptions: [.immediate, .ignorePhaseOrdering])
         return path
     }
 
@@ -153,9 +153,15 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
         let catalogInputPaths = catalogInputs.map { $0.absolutePath }
         let stringsInputPaths = cbc.inputs.compactMap { ftb in ftb.fileType.conformsTo(stringsFileType) ? ftb : nil }
 
+        let assetSymbolInputs = cbc.inputs
+            .filter { isAssetCatalog(scope: cbc.scope, fileType: $0.fileType, absolutePath: $0.absolutePath, includeGenerated: false) }
+            .map { delegate.createDirectoryTreeNode($0.absolutePath) as (any PlannedNode) }
+        let sourceFiles = (cbc.producer.configuredTarget?.target as? StandardTarget)?.sourcesBuildPhase?.buildFiles.count ?? 0
+        let generateAssetSymbols = cbc.scope.evaluate(BuiltinMacros.ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS) && sourceFiles > 0 && !assetSymbolInputs.isEmpty
+
         // ODR
         var odrInputs = [any PlannedNode]()
-        if let assetPackInfoFile = await constructAssetPackOutputSpecificationsTask(catalogInputs: catalogInputs, cbc, delegate) {
+        if let assetPackInfoFile = await constructAssetPackOutputSpecificationsTask(catalogInputs: catalogInputs, preparesForIndexing: generateAssetSymbols, cbc, delegate) {
             specialArgs += [
                 "--asset-pack-output-specifications",
                 assetPackInfoFile.str
@@ -260,14 +266,9 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
         }
         guard !outputs.isEmpty else { preconditionFailure("ActoolCompilerSpec.constructTasks() invoked with no outputs defined") }
 
-        let assetSymbolInputs = cbc.inputs
-            .filter { isAssetCatalog(scope: cbc.scope, fileType: $0.fileType, absolutePath: $0.absolutePath, includeGenerated: false) }
-            .map { delegate.createDirectoryTreeNode($0.absolutePath) as (any PlannedNode) }
-        let sourceFiles = (cbc.producer.configuredTarget?.target as? StandardTarget)?.sourcesBuildPhase?.buildFiles.count ?? 0
-        let generateAssetSymbols = cbc.scope.evaluate(BuiltinMacros.ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS)
         // Generate asset symbols during the build, installapi, and installhdrs actions.
         // This ensures generated -Swift.h files match between phases.
-        if generateAssetSymbols && (sourceFiles > 0) && !assetSymbolInputs.isEmpty {
+        if generateAssetSymbols {
             var generatedFiles = [Path]()
             var symbolsCommandLineArgs = [CommandLineArgument]()
 
@@ -331,18 +332,22 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
                     action = delegate.taskActionCreationDelegate.createGenericCachingTaskActionIfEnabled(cbc.scope, enablementSetting: BuiltinMacros.ENABLE_ACTOOL_TASK_CACHING)
                 }
 
+                var commandLine = await effectiveCommandLine(unthinned: true, lookup: assetSymbolLookup) + symbolsCommandLineArgs
+                var symbolInputs = assetSymbolInputs
+                declareFileArguments(&commandLine, inputs: &symbolInputs, cbc, delegate)
+
                 // Note that if one invocation of actool spins up a shared instance of ibtoold, it may not have the required sandbox permissions to write to the required locations for another invocation of actool. rdar://105753069
                 delegate.createTask(
                     type: self,
                     dependencyData: nil,
                     payload: nil,
                     ruleInfo: ["GenerateAssetSymbols"] + assetSymbolInputs.map { $0.path.str },
-                    additionalSignatureData: "",
-                    commandLine: await effectiveCommandLine(unthinned: true, lookup: assetSymbolLookup) + symbolsCommandLineArgs,
+                    additionalSignatureData: workingDirectorySignature(cbc, otherFlags: BuiltinMacros.ASSETCATALOG_OTHER_FLAGS),
+                    commandLine: commandLine,
                     additionalOutput: [],
                     environment: environmentFromSpec(cbc, delegate),
                     workingDirectory: cbc.producer.defaultWorkingDirectory,
-                    inputs: assetSymbolInputs,
+                    inputs: symbolInputs,
                     outputs: generatedFiles.map(delegate.createNode),
                     mustPrecede: [],
                     action: action,
@@ -369,7 +374,9 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
 
         @discardableResult func createAssetCatalogTask(variant: AssetCatalogVariant) async -> (PlannedDirectoryTreeNode)? {
             let overrideDir = cbc.scope.evaluate(BuiltinMacros.TARGET_TEMP_DIR).join("assetcatalog_output").join(variant.rawValue)
-            let commandLine = await effectiveCommandLine(unthinned: variant == .unthinned, outputDirectoryOverride: overrideDir.str, dependencyFileOverride: dependencyInfoPath(variant: variant), infoPlistContentOverride: infoPlistContentPath(variant: variant))
+            var commandLine = await effectiveCommandLine(unthinned: variant == .unthinned, outputDirectoryOverride: overrideDir.str, dependencyFileOverride: dependencyInfoPath(variant: variant), infoPlistContentOverride: infoPlistContentPath(variant: variant))
+            var variantInputs = realInputs(outputDirectoryOverride: overrideDir.str)
+            declareFileArguments(&commandLine, inputs: &variantInputs, cbc, delegate)
             let outputNode = delegate.createDirectoryTreeNode(overrideDir)
             let outputNodes: [any PlannedNode] = [outputNode, delegate.createNode(Path(dependencyInfoPath(variant: variant))), delegate.createNode(Path(infoPlistContentPath(variant: variant)))]
             var ruleInfo = defaultRuleInfo(cbc, delegate, lookup: lookup)
@@ -387,12 +394,12 @@ public final class ActoolCompilerSpec : GenericCompilerSpec, SpecIdentifierType,
                 dependencyData: .dependencyInfo(Path(dependencyInfoPath(variant: variant))),
                 payload: AssetCatalogPayload.init(assetCatalogVariant: variant),
                 ruleInfo: ruleInfo,
-                additionalSignatureData: "",
+                additionalSignatureData: workingDirectorySignature(cbc, otherFlags: BuiltinMacros.ASSETCATALOG_OTHER_FLAGS),
                 commandLine: commandLine,
                 additionalOutput: [],
                 environment: environmentFromSpec(cbc, delegate),
                 workingDirectory: cbc.producer.defaultWorkingDirectory,
-                inputs: realInputs(outputDirectoryOverride: overrideDir.str),
+                inputs: variantInputs,
                 outputs: outputNodes,
                 mustPrecede: [],
                 action: action,

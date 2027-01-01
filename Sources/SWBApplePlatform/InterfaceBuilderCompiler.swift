@@ -118,19 +118,22 @@ public class IbtoolCompilerSpec : GenericCompilerSpec, IbtoolCompilerSupport, @u
             }
         }
 
-        let commandLine = await commandLineFromTemplate(cbc, delegate, optionContext: discoveredCommandLineToolSpecInfo(cbc.producer, cbc.scope, delegate), specialArgs: specialArgs, lookup: lookup)
+        var commandLine = await commandLineFromTemplate(cbc, delegate, optionContext: discoveredCommandLineToolSpecInfo(cbc.producer, cbc.scope, delegate), specialArgs: specialArgs, lookup: lookup)
+
+        var inputNodes: [any PlannedNode] = inputs.map(delegate.createNode)
+        declareFileArguments(&commandLine, inputs: &inputNodes, cbc, delegate)
 
         delegate.createTask(
             type: self,
             dependencyData: nil,
             payload: nil,
             ruleInfo: defaultRuleInfo(cbc, delegate),
-            additionalSignatureData: "",
+            additionalSignatureData: self is IbtoolCompilerSpecStoryboard ? workingDirectorySignature(cbc, otherFlags: BuiltinMacros.IBSC_OTHER_FLAGS) : "",
             commandLine: commandLine,
             additionalOutput: [],
             environment: environmentFromSpec(cbc, delegate),
             workingDirectory: cbc.producer.defaultWorkingDirectory,
-            inputs: inputs.map(delegate.createNode),
+            inputs: inputNodes,
             outputs: outputs,
             mustPrecede: [],
             action: createTaskAction(cbc, delegate),

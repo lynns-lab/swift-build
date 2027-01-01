@@ -69,6 +69,7 @@ fileprivate struct GenericTaskCachingTaskConstructionTests: CoreBasedTests {
                             "PRODUCT_NAME": "$(TARGET_NAME)",
                             "ASSETCATALOG_EXEC": actoolPath.str,
                             "IBC_EXEC": ibtoolPath.str,
+                            "IBSC_OTHER_FLAGS": "--bundle Support.bundle",
                             "CCHROOT": tmpDir.join("cchroot").str,
                         ].addingContents(of: configuration.settings)),
                 ],
@@ -100,6 +101,7 @@ fileprivate struct GenericTaskCachingTaskConstructionTests: CoreBasedTests {
                 results.checkTask(.matchRuleType("CompileStoryboard")) { task in
                     #expect(throws: Never.self) { try task.checkTaskAction(toolIdentifier: toolIdentifier(configuration.ibtool)) }
                     task.checkEnvironment(["IBToolNeverDeque": configuration.ibtool ? "1" : nil])
+                    #expect(task.inputs.contains { $0 is PlannedDirectoryTreeNode && $0.path == tmpDir.join("Support.bundle") })
                 }
                 results.checkTask(.matchRuleType("RealityAssetsCompile")) { task in
                     #expect(throws: Never.self) { try task.checkTaskAction(toolIdentifier: toolIdentifier(configuration.realitytool)) }

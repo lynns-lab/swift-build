@@ -102,10 +102,13 @@ public final class GenericCachingTaskAction: TaskAction {
         let inputIDs: [ToolchainDataID]
         var cacheHitToVerify: (id: ToolchainDataID, value: CachedValue)? = nil
         do {
-            inputIDs = try await task.inputPaths.concurrentMap(maximumParallelism: 10) {
-                try await CASFSNode.import(path: $0, fs: executionDelegate.fs, cas: cas)
+            inputIDs = try await task.inputPaths.concurrentMap(maximumParallelism: 10) { input in
+                // Each top-level input gets its own sandbox directory, outside the original link's context.
+                let fs = executionDelegate.fs
+                let path = fs.isSymlink(input) ? try fs.realpath(input) : input
+                return try await CASFSNode.import(path: path, fs: fs, cas: cas)
             }
-            cacheKey = CacheKey(arguments: layout.arguments, environmentBindings: task.environment, version: Self.version, inputIDs: inputIDs)
+            cacheKey = CacheKey(arguments: layout.arguments, environmentBindings: task.environment, additionalSignatureData: task.additionalSignatureData, version: Self.version, inputIDs: inputIDs)
             keyObjectID = try await cacheKey.store(in: cas)
             emitCacheDebuggingRemark("cache key: \(keyObjectID)")
             if executionDelegate.enableTaskCacheKeyReporting {
@@ -204,7 +207,7 @@ public final class GenericCachingTaskAction: TaskAction {
                 }
 
                 emitCacheDebuggingRemark("running sandboxed command")
-                try await spawn(commandLine: sandboxArgs + remappedCommandLine, environment: remappedEnvironment.bindingsDictionary, workingDirectory: sandboxDirectory, dynamicExecutionDelegate: dynamicExecutionDelegate, clientDelegate: clientDelegate, processDelegate: processDelegate)
+                try await spawn(commandLine: sandboxArgs + remappedCommandLine, environment: remappedEnvironment.bindingsDictionary, workingDirectory: task.workingDirectory, dynamicExecutionDelegate: dynamicExecutionDelegate, clientDelegate: clientDelegate, processDelegate: processDelegate)
 
                 if processDelegate.commandResult == .succeeded {
                     try await withThrowingTaskGroup(of: Void.self) { group in
@@ -336,42 +339,31 @@ public final class GenericCachingTaskAction: TaskAction {
     }
 }
 
-fileprivate enum SandboxedArgument: Serializable {
-    case literal(String)
-    case sandboxRelative(Path)
+fileprivate struct SandboxedArgument: Serializable {
+    let literal: String
+    let relativePath: Path?
+
+    init(_ literal: String = "", relativePath: Path? = nil) {
+        self.literal = literal
+        self.relativePath = relativePath
+    }
 
     func resolve(in sandboxDirectory: Path) -> String {
-        switch self {
-        case .literal(let string):
-            return string
-        case .sandboxRelative(let path):
-            return sandboxDirectory.join(path).str
-        }
+        guard let relativePath else { return literal }
+        return literal + sandboxDirectory.join(relativePath).str
     }
 
     func serialize<T>(to serializer: T) where T : Serializer {
-        serializer.beginAggregate(2)
-        switch self {
-        case .literal(let string):
-            serializer.serialize(0)
-            serializer.serialize(string)
-        case .sandboxRelative(let path):
-            serializer.serialize(1)
-            serializer.serialize(path)
+        serializer.serializeAggregate(2) {
+            serializer.serialize(literal)
+            serializer.serialize(relativePath)
         }
-        serializer.endAggregate()
     }
 
     init(from deserializer: any Deserializer) throws {
         try deserializer.beginAggregate(2)
-        switch try deserializer.deserialize() as Int {
-        case 0:
-            self = .literal(try deserializer.deserialize())
-        case 1:
-            self = .sandboxRelative(try deserializer.deserialize())
-        default:
-            throw DeserializerError.unexpectedValue("Unknown sandboxed argument kind")
-        }
+        literal = try deserializer.deserialize()
+        relativePath = try deserializer.deserialize()
     }
 }
 
@@ -405,17 +397,24 @@ fileprivate struct SandboxLayout {
         self.arguments = task.commandLine.map { arg in
             switch arg {
             case .literal(let byteString):
-                return .literal(byteString.asString)
+                return .init(byteString.asString)
             case .path(let path):
                 if let remapped = remapping(for: path) {
-                    return .sandboxRelative(remapped)
+                    return .init(relativePath: remapped)
                 }
-                return .literal(path.str)
+                // Localization operands may prefix a declared input path with a name or locale.
+                if !path.isAbsolute, let range = path.str.range(of: ":/") {
+                    let start = path.str.index(after: range.lowerBound)
+                    if let remapped = inputRemappings[Path(path.str[start...]).normalize()] {
+                        return .init(String(path.str[..<start]), relativePath: remapped)
+                    }
+                }
+                return .init(path.str)
             case .parentPath(let path):
                 if let remapped = remapping(for: path) {
-                    return .sandboxRelative(remapped.dirname)
+                    return .init(relativePath: remapped.dirname)
                 }
-                return .literal(path.dirname.str)
+                return .init(path.dirname.str)
             }
         }
     }
@@ -424,21 +423,16 @@ fileprivate struct SandboxLayout {
 fileprivate struct CacheKey {
     let arguments: [SandboxedArgument]
     let environmentBindings: EnvironmentBindings
+    let additionalSignatureData: String
     let version: Int
     let inputIDs: [ToolchainDataID]
 
-    init(arguments: [SandboxedArgument], environmentBindings: EnvironmentBindings, version: Int, inputIDs: [ToolchainDataID]) {
-        self.arguments = arguments
-        self.environmentBindings = environmentBindings
-        self.inputIDs = inputIDs
-        self.version = version
-    }
-
     func store(in cas: ToolchainCAS) async throws -> ToolchainDataID {
         let serializer = MsgPackSerializer()
-        serializer.beginAggregate(3)
+        serializer.beginAggregate(4)
         serializer.serialize(arguments)
         serializer.serialize(environmentBindings)
+        serializer.serialize(additionalSignatureData)
         serializer.serialize(version)
         serializer.endAggregate()
         return try await cas.store(object: .init(data: serializer.byteString, refs: inputIDs))
@@ -449,11 +443,12 @@ fileprivate struct CacheKey {
             throw StubError.error("Could not load cached value")
         }
         let deserializer = MsgPackDeserializer(casObject.data)
-        try deserializer.beginAggregate(3)
+        try deserializer.beginAggregate(4)
         let arguments: [SandboxedArgument] = try deserializer.deserialize()
         let environmentBindings: EnvironmentBindings = try deserializer.deserialize()
+        let additionalSignatureData: String = try deserializer.deserialize()
         let version: Int = try deserializer.deserialize()
-        return CacheKey(arguments: arguments, environmentBindings: environmentBindings, version: version, inputIDs: casObject.refs)
+        return CacheKey(arguments: arguments, environmentBindings: environmentBindings, additionalSignatureData: additionalSignatureData, version: version, inputIDs: casObject.refs)
     }
 }
 

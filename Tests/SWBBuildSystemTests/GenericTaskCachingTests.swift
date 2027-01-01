@@ -580,8 +580,11 @@ fileprivate struct GenericTaskCachingTests: CoreBasedTests {
         try await withTemporaryDirectory { tmpDir in
             let cchroot = tmpDir.join("cchroot")
 
-            func makeTester(_ checkoutName: String) async throws -> BuildOperationTester {
+            func makeTester(_ checkoutName: String, translation: String? = nil, joined: Bool = false) async throws -> BuildOperationTester {
                 let checkoutRoot = tmpDir.join(checkoutName)
+                let perFile = tool == .ibtool && joined
+                let flags = perFile ? ["--import-strings-file=Alias.strings"] : ["--import-strings-file", "Translation.strings"]
+                let stickerFlags = ["--sticker-pack-strings-file", "Pack:en:Translation.strings"].joined(separator: joined ? "=" : " ")
                 let testProject = TestProject(
                     "aProject",
                     sourceRoot: checkoutRoot,
@@ -595,6 +598,8 @@ fileprivate struct GenericTaskCachingTests: CoreBasedTests {
                             "Debug",
                             buildSettings: [
                                 "SDKROOT": tool.sdkRoot,
+                                "IBSC_OTHER_FLAGS": tool == .ibtool && translation != nil && !perFile ? flags.joined(separator: " ") : "",
+                                "ASSETCATALOG_OTHER_FLAGS": tool == .actool && translation != nil ? stickerFlags : "",
                                 "CODE_SIGNING_ALLOWED": "NO",
                                 "GENERATE_INFOPLIST_FILE": "YES",
                                 "PRODUCT_NAME": "$(TARGET_NAME)",
@@ -610,13 +615,20 @@ fileprivate struct GenericTaskCachingTests: CoreBasedTests {
                             type: .framework,
                             buildPhases: [
                                 TestResourcesBuildPhase([
-                                    TestBuildFile(tool.fileName),
+                                    TestBuildFile(tool.fileName, additionalArgs: perFile ? flags : nil),
                                 ]),
                             ]
                         ),
                     ])
                 let tester = try await BuildOperationTester(getCore(), testProject, simulated: false)
                 try await tool.writeInput(at: tester.workspace.projects[0].sourceRoot.join(tool.fileName), fs: localFS)
+                if let translation {
+                    let strings = try #require(translation.data(using: .utf16))
+                    try localFS.write(checkoutRoot.join("Translation.strings"), contents: ByteString(strings))
+                    if perFile {
+                        try localFS.symlink(checkoutRoot.join("Alias.strings"), target: Path("Translation.strings"))
+                    }
+                }
                 return tester
             }
 
@@ -640,6 +652,24 @@ fileprivate struct GenericTaskCachingTests: CoreBasedTests {
             for output in replayedOutputs {
                 #expect(tmpDir.join("checkout2").isAncestor(of: output))
                 #expect(localFS.exists(output))
+            }
+
+            if tool != .realitytool {
+                let parameters = BuildParameters(configuration: "Debug", overrides: ["CCHROOT": cchroot.str])
+                for (index, checkout) in ["English", "French"].enumerated() {
+                    let tester = try await makeTester(checkout, translation: "/* \(checkout) */", joined: index == 1)
+                    try await tester.checkBuild(parameters: parameters, runDestination: .macOS, persistent: true) { results in
+                        results.checkRemark(.prefix("caching result"))
+                        results.checkNoErrors()
+                    }
+                    let translation = tmpDir.join(checkout).join("Translation.strings")
+                    try localFS.write(translation, contents: ByteString(try #require("/* Edited \(checkout) */".data(using: .utf16))))
+                    try await tester.checkBuild(parameters: parameters, runDestination: .macOS, persistent: true) { results in
+                        results.checkTaskExists(.matchRuleType(tool.ruleType))
+                        results.checkRemark(.prefix("caching result"))
+                        results.checkNoErrors()
+                    }
+                }
             }
         }
     }
