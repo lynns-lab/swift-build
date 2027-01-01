@@ -920,8 +920,12 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
 
             // Record the target's products using both TARGET_BUILD_DIR and BUILT_PRODUCTS_DIR.
             if let standardTarget = configuredTarget.target as? SWBCore.StandardTarget {
-                productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(standardTarget.productReference.name).normalize()] = configuredTarget
-                productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(standardTarget.productReference.name).normalize()] = configuredTarget
+                // The same SwiftPM target may produce a .o or an object library depending on the platform.
+                let name = settings.productType?.conformsTo(identifier: "org.swift.product-type.library.object") == true
+                    ? settings.globalScope.evaluate(BuiltinMacros.EXECUTABLE_PATH).str
+                    : standardTarget.productReference.name
+                productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(name).normalize()] = configuredTarget
+                productPathsToProducingTargets[settings.globalScope.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR).join(name).normalize()] = configuredTarget
             }
         }
         return productPathsToProducingTargets

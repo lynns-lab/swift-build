@@ -343,7 +343,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
     /// Emit a warning when a static-library dependency does not build the variant the consumer is
     /// being built for, so the linker will silently fall back to the un-varianted product.
-    private func warnIfVariantMissingFromStaticDep(buildFile: BuildFile, fileType: FileTypeSpec, scope: MacroEvaluationScope) {
+    private func warnIfVariantMissingFromStaticDep(item: BuildFile.BuildableItem, fileType: FileTypeSpec, scope: MacroEvaluationScope) {
         // The warning can be disabled by DISABLE_VARIANT_AWARE_STATIC_LINKING_FALLBACK_WARNING
         guard !scope.evaluate(BuiltinMacros.DISABLE_VARIANT_AWARE_STATIC_LINKING_FALLBACK_WARNING) else { return }
 
@@ -358,7 +358,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         guard isStaticInput else { return }
 
         // Only warn for dependencies built in the same current build graph
-        guard case .targetProduct(let guid) = buildFile.buildableItem else { return }
+        guard case .targetProduct(let guid) = item else { return }
         guard let producerTarget = self.context.workspaceContext.workspace.target(for: guid) else { return }
         guard let configuredTarget = self.context.configuredTarget else { return }
 
@@ -415,7 +415,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             // Resolve the buildable reference.
             var (settingsForRef, absolutePath, fileType): (Settings?, Path, FileTypeSpec)
             var objectLibraryScope: MacroEvaluationScope?
-            var objectLibraryNormalPath: Path?
+            var objectLibraryAliases: [Path] = []
+            var libraryItem = buildFile.buildableItem
             let reference: Reference?
 
             do {
@@ -438,13 +439,19 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 if owner != nil && !isObjectLibrary { continue }
 
                 let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
-                if variantAware, reference != nil {
-                    warnIfVariantMissingFromStaticDep(buildFile: buildFile, fileType: fileType, scope: scope)
-                }
                 if isObjectLibrary {
-                    // The final linker needs each library's Swift metadata, even when a file
-                    // reference to the same path appeared before its product reference.
-                    if let product = (reference as? ProductReference)?.target as? StandardTarget, let settings = settingsForRef {
+                    // A file reference through BUILT_PRODUCTS_DIR can name the same library as a
+                    // product reference, including through a deployment-location symlink.
+                    var product = (reference as? ProductReference)?.target as? StandardTarget
+                    if product == nil, let target = context.globalProductPlan.productPathsToProducingTargets[absolutePath.normalize()] {
+                        let settings = context.globalProductPlan.getTargetSettings(target)
+                        if settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" {
+                            product = target.target as? StandardTarget
+                            settingsForRef = settings
+                        }
+                    }
+                    if let product, let settings = settingsForRef {
+                        libraryItem = .targetProduct(guid: product.guid)
                         let producer = settings.globalScope
                         let requested = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
                         let variant = variantAware && producer.evaluate(BuiltinMacros.BUILD_VARIANTS).contains(requested) ? requested : "normal"
@@ -452,9 +459,12 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         let directory = producer.evaluate(BuiltinMacros.TARGET_BUILD_DIR)
                         absolutePath = directory.join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
                         guard visitedObjectLibraries.insert(absolutePath).inserted else { continue }
-                        if variant != "normal" {
-                            let normal = producer.subscope(binding: BuiltinMacros.variantCondition, to: "normal")
-                            objectLibraryNormalPath = directory.join(normal.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+                        let normal = producer.subscope(binding: BuiltinMacros.variantCondition, to: "normal")
+                        objectLibraryAliases.append(directory.join(normal.evaluate(BuiltinMacros.EXECUTABLE_PATH)))
+                        if producer.evaluate(BuiltinMacros.DEPLOYMENT_LOCATION), !producer.evaluate(BuiltinMacros.DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS) {
+                            let products = producer.evaluate(BuiltinMacros.BUILT_PRODUCTS_DIR)
+                            objectLibraryAliases.append(products.join(variantScope.evaluate(BuiltinMacros.EXECUTABLE_PATH)))
+                            objectLibraryAliases.append(products.join(normal.evaluate(BuiltinMacros.EXECUTABLE_PATH)))
                         }
                         let slice = try variantScope.subscope(bindingTripleForArch: scope.evaluate(BuiltinMacros.CURRENT_ARCH))
                         objectLibraryScope = slice
@@ -475,6 +485,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     // Ld's image suffix does not apply to objects passed by absolute path.
                     let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
                     (_, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile, reference: reference, inVariant: variant)
+                }
+                if variantAware, reference != nil {
+                    warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                 }
             } catch WorkspaceErrors.missingPackageProduct(let packageName) {
                 context.missingPackageProduct(packageName, buildFile, frameworksPhase)
@@ -506,8 +519,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
             /// If this `BuildFile` is being produced by a target, capture the effective `Settings` for it.  `TaskProducerContext.settingsForProductReferenceTarget()` will resolve this to the actual settings for the `ConfiguredTarget` in the target dependency graph (as opposed to an older approach of applying the current configured target's parameters to the other target, which won't work if there are context-dependent overrides).
             var producingTargetSettings: Settings?
-            if objectLibraryScope != nil {
-                producingTargetSettings = settingsForRef
+            if fileType.conformsTo(identifier: "compiled.object-library") {
+                // A prebuilt library without a producer in this plan has no SSAF task.
+                producingTargetSettings = objectLibraryScope == nil ? nil : settingsForRef
             } else if let configuredTarget = resolver.configuredTarget, let producingTarget = context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: configuredTarget)?.target.target {
                 producingTargetSettings = resolver.settingsForProductReferenceTarget(producingTarget, parameters: configuredTarget.parameters)
             }
@@ -520,7 +534,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             var isKnownToUseSwift = false
             var swiftModulePaths: [String: Path] = [:]
             var swiftModuleAdditionalLinkerArgResponseFilePaths: [String: Path] = [:]
-            switch buildFile.buildableItem {
+            switch libraryItem {
             case .reference:
                 break
             case .targetProduct(guid: let guid):
@@ -909,15 +923,15 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     swiftModuleAdditionalLinkerArgResponseFilePaths: swiftModuleAdditionalLinkerArgResponseFilePaths,
                     explicitDependencies: [absolutePath],
                 )
-                let index = objectLibraryIndices[absolutePath] ?? objectLibraryNormalPath.flatMap { objectLibraryIndices[$0] } ?? librarySpecifiers.count
+                let index = objectLibraryIndices[absolutePath] ?? objectLibraryAliases.compactMap { objectLibraryIndices[$0] }.first ?? librarySpecifiers.count
                 if index == librarySpecifiers.count {
                     librarySpecifiers.append(library)
                 } else {
                     librarySpecifiers[index] = library
                 }
                 objectLibraryIndices[absolutePath] = index
-                if let objectLibraryNormalPath {
-                    objectLibraryIndices[objectLibraryNormalPath] = index
+                for alias in objectLibraryAliases {
+                    objectLibraryIndices[alias] = index
                 }
                 if let sidecar = ssafDependencySidecarPath(), !ssafDependencyInputs.contains(sidecar) {
                     ssafDependencyInputs.append(sidecar)

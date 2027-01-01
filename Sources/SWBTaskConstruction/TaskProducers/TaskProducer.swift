@@ -891,6 +891,9 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
         // Check if there are any object files or package products in the framework build phase.
         if let frameworkBuildPhase = target.frameworksBuildPhase {
             let containsObjectFile = frameworkBuildPhase.buildFiles.contains {
+                if case .namedReference(_, let identifier) = $0.buildableItem {
+                    return lookupFileType(identifier: identifier)?.conformsTo(identifier: "compiled.object-library") == true
+                }
                 guard let buildFile = try? resolveBuildFileReference($0), !context.isExcluded(buildFile.absolutePath, platformFilters: $0.platformFilters, buildConfigurationFilters: $0.buildConfigurationFilters) else {
                     return false
                 }
@@ -900,8 +903,10 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
                     return true
                 }
 
-                // Finally, check if this is an object file.
-                return buildFile.fileType.identifier == "compiled.mach-o.objfile"
+                if buildFile.fileType.conformsTo(identifier: "compiled.object-library") {
+                    return !isPackageTargetWithoutProduct((buildFile.reference as? ProductReference)?.target, in: workspaceContext, buildFilesContext: context)
+                }
+                return buildFile.fileType.conformsTo(identifier: "compiled.mach-o.objfile")
             }
 
             if containsObjectFile {

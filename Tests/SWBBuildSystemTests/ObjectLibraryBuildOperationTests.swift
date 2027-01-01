@@ -171,10 +171,16 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
             let toolInputs = directReference ? ["Outer", "Inner"] : ["Outer"]
             let project = TestProject(
                 "Project",
-                groupTree: TestGroup("Sources", children: [TestFile("main.c"), TestFile("value.swift")]),
+                groupTree: TestGroup("Sources", children: [
+                    TestFile("main.c"), TestFile("value.swift"),
+                    TestFile("Forwarder.objlib", fileType: "compiled.object-library", sourceTree: .buildSetting("BUILT_PRODUCTS_DIR")),
+                ]),
                 buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: [
                     "PRODUCT_NAME": "$(TARGET_NAME)",
-                    "CODE_SIGNING_ALLOWED": "NO",
+                    "CODE_SIGN_IDENTITY": "-",
+                    "CODE_SIGN_ENTITLEMENTS": "Tool.entitlements",
+                    "DEPLOYMENT_LOCATION": directReference ? "YES" : "NO",
+                    "DSTROOT": root.join("dst").str,
                     "SWIFT_VERSION": try await swiftVersion,
                     "LINKER_DRIVER": "auto",
                     "BUILD_VARIANTS": "normal debug",
@@ -187,12 +193,12 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                     ], dependencies: toolInputs.map { TestTargetDependency($0) }),
                     TestStandardTarget("Outer", type: .objectLibrary, buildPhases: [
                         TestSourcesBuildPhase(["main.c"]),
-                        TestFrameworksBuildPhase([TestBuildFile(.target("Forwarder"))]),
+                        TestFrameworksBuildPhase([TestBuildFile(.file("Forwarder.objlib"))]),
                     ], dependencies: ["Forwarder"]),
                     TestStandardTarget("Forwarder", type: .objectLibrary, buildPhases: [
                         TestSourcesBuildPhase([]),
                         TestFrameworksBuildPhase([TestBuildFile(.target("Inner"))]),
-                    ], dependencies: ["Inner"]),
+                    ], dependencies: ["Inner"], productReferenceName: "$(EXECUTABLE_NAME)"),
                     TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [
                         TestSourcesBuildPhase(["value.swift"]),
                     ]),
@@ -206,19 +212,23 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                 $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 0 }\n"
             }
 
-            try await tester.checkBuild(runDestination: .macOS, persistent: true) { results in
+            try await tester.fs.writePlist(root.join("Project/Tool.entitlements"), .plDict([:]))
+            try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
                 results.checkNoDiagnostics()
+                for name in ["Tool", "Tool_debug"] {
+                    results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("CodeSign"), .matchRuleItemBasename(name))
+                }
                 results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
                     task.checkCommandLineMatches([.suffix("swiftc"), .anySequence, .suffix("/Outer_debug.objlib/args.resp"), .anySequence])
                     #expect(task.commandLineAsStrings.filter { $0.hasSuffix("/Inner_debug.objlib/args.resp") }.count == 1)
                 }
             }
-            try await tester.checkNullBuild(runDestination: .macOS, persistent: true)
+            try await tester.checkNullBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"])
 
             try await tester.fs.writeFileContents(root.join("Project/value.swift")) {
                 $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 42 }\n"
             }
-            try await tester.checkBuild(runDestination: .macOS, persistent: true) { results in
+            try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
                 results.checkNoDiagnostics()
                 results.checkTaskExists(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
                 results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal"))
