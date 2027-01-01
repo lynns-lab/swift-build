@@ -521,6 +521,15 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                     contents <<< "int main() { return 0; }\n"
                 }
 
+                let cas = tmpDir.join("CAS")
+                let modules = tmpDir.join("Modules")
+                var settings = SWBSettingsTable()
+                settings.set(value: cas.str, for: "COMPILATION_CACHE_CAS_PATH")
+                settings.set(value: modules.str, for: "MODULE_CACHE_DIR")
+                settings.set(value: "NO", for: "COMPILATION_CACHE_KEEP_CAS_DIRECTORY")
+                settings.set(value: "NO", for: "SCANNING_PCM_KEEP_CACHE_DIRECTORY")
+                request.parameters.overrides.commandLine = settings
+
                 // Check that we get a build description but nothing is built.
                 let buildDescriptionID: String
                 do {
@@ -563,6 +572,11 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
 
                 // Check that passing a `buildDescriptionID` will avoid planning.
                 do {
+                    try fs.createDirectory(cas, recursive: true)
+                    try fs.createDirectory(modules, recursive: true)
+                    settings.set(value: "YES", for: "COMPILATION_CACHE_KEEP_CAS_DIRECTORY")
+                    settings.set(value: "YES", for: "SCANNING_PCM_KEEP_CACHE_DIRECTORY")
+                    request.parameters.overrides.commandLine = settings
                     request.buildDescriptionID = buildDescriptionID
                     let events = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
 
@@ -582,6 +596,23 @@ fileprivate struct BuildOperationTests: CoreBasedTests {
                         }
                     }, "unexpected events: \(events)")
                     #expect(events.reportBuildDescriptionMessage?.buildDescriptionID == buildDescriptionID)
+                    #expect(fs.exists(cas))
+                    #expect(fs.exists(modules))
+
+                    let otherCAS = tmpDir.join("OtherCAS")
+                    let otherModules = tmpDir.join("OtherModules")
+                    try fs.createDirectory(otherCAS, recursive: true)
+                    try fs.createDirectory(otherModules, recursive: true)
+                    settings.set(value: otherCAS.str, for: "COMPILATION_CACHE_CAS_PATH")
+                    settings.set(value: otherModules.str, for: "MODULE_CACHE_DIR")
+                    settings.set(value: "NO", for: "COMPILATION_CACHE_KEEP_CAS_DIRECTORY")
+                    settings.set(value: "NO", for: "SCANNING_PCM_KEEP_CACHE_DIRECTORY")
+                    request.parameters.overrides.commandLine = settings
+                    _ = try await testSession.runBuildOperation(request: request, delegate: TestBuildOperationDelegate())
+                    #expect(!fs.exists(cas))
+                    #expect(!fs.exists(modules))
+                    #expect(fs.exists(otherCAS))
+                    #expect(fs.exists(otherModules))
                 }
             }
         }

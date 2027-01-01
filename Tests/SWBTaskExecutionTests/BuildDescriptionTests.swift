@@ -602,6 +602,10 @@ fileprivate struct BuildDescriptionTests: CoreBasedTests {
                 // clients depend on this after a PIF change (see ArenaIndexingInfoTests.useBuildDescriptionAfterPIFChange).
                 let reused = try await manager.getNewOrCachedBuildDescription(cachedOnlyRequest(for: workspaceStillHasTarget), clientDelegate: clientDelegate, constructionDelegate: MockTestBuildDescriptionConstructionDelegate())
                 #expect(reused?.buildDescription.ID == id)
+                let stored = try #require(info.buildDescription.allConfiguredTargets.only)
+                let current = stored.replacingTarget(try #require(workspaceStillHasTarget.target(for: toolGUID)))
+                let expected = try #require(info.buildDescription.targetSettingsInfo(for: stored))
+                #expect(reused?.buildDescription.targetSettingsInfo(for: current)?.configurationName == expected.configurationName)
 
                 // A workspace generation that no longer contains the target is rejected rather than returning the stale
                 // description (which would later trap resolving the removed target).

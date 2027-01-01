@@ -111,7 +111,7 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
     let buildDirectories: BuildDirectoryContext
 
     /// Whether this build requires a VFS.
-    let needsVFS: Bool
+    private(set) var needsVFS = false
 
     private static func computeNeedsVFS(targets: some Sequence<ConfiguredTarget>, targetSettings: (ConfiguredTarget) -> Settings) -> Bool {
         // We enable the VFS iff some target provides a user-defined module.
@@ -379,7 +379,6 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
         }
 
         self.targetGateNodes = Self.constructTargetGateNodes(buildGraph: planRequest.buildGraph, enableIndexBuildArena: planRequest.buildRequest.enableIndexBuildArena, targetSettings: targetSettings, nodeCreationDelegate: nodeCreationDelegate)
-        self.needsVFS = Self.computeNeedsVFS(targets: self.targetGateNodes.keys, targetSettings: targetSettings)
         (self.hostedTargetsForTargets, self.hostTargetForTargets) = Self.computeHostingRelationships(buildGraph: planRequest.buildGraph, buildRequestContext: planRequest.buildRequestContext, delegate: delegate)
         self.duplicatedProductNames = Self.computeDuplicateProductNames(buildGraph: planRequest.buildGraph, buildRequestContext: planRequest.buildRequestContext)
         self.targetToProducingTargetForNearestEnclosingProduct = Self.computeTargetsProducingEnclosingProducts(buildGraph: planRequest.buildGraph, productPathsToProducingTargets: productPathsToProducingTargets, buildRequestContext: planRequest.buildRequestContext)
@@ -395,6 +394,9 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
         if UserDefaults.enableDiagnosingDiamondProblemsWhenUsingPackages && !planRequest.buildRequest.enableIndexBuildArena {
             resolveDiamondProblemsInPackages(dependenciesByTarget: directlyLinkedDependenciesByTarget, diagnosticDelegate: delegate)
         }
+
+        // Resolving a package diamond can substitute a framework that defines the only module.
+        self.needsVFS = Self.computeNeedsVFS(targets: self.targetGateNodes.keys, targetSettings: getTargetSettings)
 
         // Sort based on order from build graph to preserve any fixed ordering from the scheme.
         self.allTargets = Array(self.targetGateNodes.keys).sorted { (a, b) -> Bool in

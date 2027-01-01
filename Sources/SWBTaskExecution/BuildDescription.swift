@@ -209,6 +209,21 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
             self.moduleCacheDir = moduleCacheDir
             self.moduleCachePruning = moduleCachePruning
         }
+
+        package init(settings: Settings, moduleCachePruning: ModuleCachePruningInfo) {
+            self.init(
+                compilationCacheCASPath: settings.globalScope.evaluate(BuiltinMacros.COMPILATION_CACHE_CAS_PATH),
+                moduleCacheDir: settings.globalScope.evaluate(BuiltinMacros.MODULE_CACHE_DIR),
+                moduleCachePruning: moduleCachePruning
+            )
+            applyPolicy(from: settings)
+        }
+
+        package mutating func applyPolicy(from settings: Settings) {
+            verifyClangScannerNegativeStatCache = settings.globalScope.evaluate(BuiltinMacros.VERIFY_CLANG_SCANNER_NEGATIVE_STAT_CACHE)
+            compilationCacheKeepCASDirectory = settings.globalScope.evaluate(BuiltinMacros.COMPILATION_CACHE_KEEP_CAS_DIRECTORY)
+            keepGlobalModuleCacheDirectory = settings.globalScope.evaluate(BuiltinMacros.KEEP_GLOBAL_MODULE_CACHE_DIRECTORY)
+        }
     }
 
     /// Settings values needed for post-build tasks.
@@ -239,7 +254,12 @@ package final class BuildDescription: Serializable, Sendable, Encodable, Cacheab
             )
         }
     }
-    package let targetSettingsInfoPerTarget: [ConfiguredTarget: TargetSettingsInfo]
+    private let targetSettingsInfoPerTarget: [ConfiguredTarget: TargetSettingsInfo]
+
+    package func targetSettingsInfo(for target: ConfiguredTarget) -> TargetSettingsInfo? {
+        // A dynamic task can carry a target from a later workspace generation.
+        targetSettingsInfoPerTarget[targetsByGuid[target.guid] ?? target]
+    }
 
     private let dependencyValidationPerTarget: [ConfiguredTarget: BooleanWarningLevel]
 

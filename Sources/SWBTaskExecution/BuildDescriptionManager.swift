@@ -311,14 +311,7 @@ package final class BuildDescriptionManager: Sendable {
         }
 
         let requestSettings = planRequest.buildRequestContext.getCachedSettings(planRequest.buildRequest.parameters)
-        let postBuildSettingsInfo = BuildDescription.PostBuildSettingsInfo(
-            verifyClangScannerNegativeStatCache: requestSettings.globalScope.evaluate(BuiltinMacros.VERIFY_CLANG_SCANNER_NEGATIVE_STAT_CACHE),
-            compilationCacheKeepCASDirectory: requestSettings.globalScope.evaluate(BuiltinMacros.COMPILATION_CACHE_KEEP_CAS_DIRECTORY),
-            compilationCacheCASPath: requestSettings.globalScope.evaluate(BuiltinMacros.COMPILATION_CACHE_CAS_PATH),
-            keepGlobalModuleCacheDirectory: requestSettings.globalScope.evaluate(BuiltinMacros.KEEP_GLOBAL_MODULE_CACHE_DIRECTORY),
-            moduleCacheDir: requestSettings.globalScope.evaluate(BuiltinMacros.MODULE_CACHE_DIR),
-            moduleCachePruning: moduleCachePruningInfo
-        )
+        let postBuildSettingsInfo = BuildDescription.PostBuildSettingsInfo(settings: requestSettings, moduleCachePruning: moduleCachePruningInfo)
 
         let definingTargetsByModuleName = {
             var definingTargetsByModuleName: [String: OrderedSet<ConfiguredTarget>] = [:]

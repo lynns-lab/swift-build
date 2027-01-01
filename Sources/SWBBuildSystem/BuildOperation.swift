@@ -273,6 +273,7 @@ package final class BuildOperation: BuildSystemOperation {
 
     /// The build description.
     package let buildDescription: BuildDescription
+    fileprivate let postBuildSettingsInfo: BuildDescription.PostBuildSettingsInfo
 
     /// The merged build environment passed to the low-level build system, including extension point additions.
     package let environment: [String: String]?
@@ -340,6 +341,12 @@ package final class BuildOperation: BuildSystemOperation {
         self.requestContext = requestContext
         self.environment = environment
         self.buildDescription = buildDescription
+        // A request can override retention, but the planned tasks still use the description's cache paths.
+        var postBuildSettings = buildDescription.postBuildSettingsInfo
+        if request.buildDescriptionID != nil {
+            postBuildSettings.applyPolicy(from: requestContext.getCachedSettings(request.parameters))
+        }
+        self.postBuildSettingsInfo = postBuildSettings
         self.delegate = delegate
         self.clientDelegate = clientDelegate
         self.persistent = persistent
@@ -1099,15 +1106,15 @@ package final class BuildOperation: BuildSystemOperation {
     }
 
     package func targetSettingsInfo(for configuredTarget: ConfiguredTarget) -> BuildDescription.TargetSettingsInfo? {
-        return buildDescription.targetSettingsInfoPerTarget[configuredTarget]
+        return buildDescription.targetSettingsInfo(for: configuredTarget)
     }
 
     package func taskDiscoveredRequiredTargetDependency(target: ConfiguredTarget, antecedent: ConfiguredTarget, reason: RequiredTargetDependencyReason, warningLevel: BooleanWarningLevel) {
         if !transitiveDependencyExists(target: target, antecedent: antecedent) {
 
             // Ensure we only diagnose missing dependencies when platform and SDK variant match.
-            guard let targetInfo = buildDescription.targetSettingsInfoPerTarget[target],
-                  let antecedentInfo = buildDescription.targetSettingsInfoPerTarget[antecedent] else {
+            guard let targetInfo = targetSettingsInfo(for: target),
+                  let antecedentInfo = targetSettingsInfo(for: antecedent) else {
                 return
             }
             guard targetInfo.platformName == antecedentInfo.platformName && targetInfo.sdkVariantName == antecedentInfo.sdkVariantName else {
@@ -1716,7 +1723,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         var libclangPath: Path?
 
         init(operation: BuildOperation) {
-            let info = operation.buildDescription.postBuildSettingsInfo.moduleCachePruning
+            let info = operation.postBuildSettingsInfo.moduleCachePruning
             explicitModulesDirectories = info.explicitModulesDirectories
             explicitModulesPruneAfter = info.explicitModulesPruneAfter
             explicitModulesPruneInterval = info.explicitModulesPruneInterval
@@ -1863,7 +1870,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
     }
 
     func diagnoseInvalidNegativeStatCacheEntries(buildSucceeded: Bool) {
-        guard operation.buildDescription.postBuildSettingsInfo.verifyClangScannerNegativeStatCache || !buildSucceeded else {
+        guard operation.postBuildSettingsInfo.verifyClangScannerNegativeStatCache || !buildSucceeded else {
             return
         }
         for entry in dynamicOperationContext.clangModuleDependencyGraph.diagnoseInvalidNegativeStatCacheEntries() {
@@ -1888,7 +1895,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
 
     /// Cleanup the compilation cache to reduce resource usage in environments not configured to preserve it.
     func cleanupCompilationCache() {
-        let info = operation.buildDescription.postBuildSettingsInfo
+        let info = operation.postBuildSettingsInfo
         if info.compilationCacheKeepCASDirectory {
             return // Keep the cache directory.
         }
@@ -1915,7 +1922,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
     }
 
     func cleanupGlobalModuleCache() {
-        let info = operation.buildDescription.postBuildSettingsInfo
+        let info = operation.postBuildSettingsInfo
         if info.keepGlobalModuleCacheDirectory {
             return // Keep the cache directory.
         }
@@ -2541,7 +2548,7 @@ internal final class OperationSystemAdaptor: SWBLLBuild.BuildSystemDelegate, Act
         for target in cmdInfos.map(\.target) {
             if let platformAndSDKVariant = self.operation.requestContext.platformAndSDKVariantFromRunDestination(for: target, hasEnabledIndexBuildArena: true) {
                 platformAndSDKVariantPerTarget[target] = platformAndSDKVariant
-            } else if let settingsInfo = description.targetSettingsInfoPerTarget[target] {
+            } else if let settingsInfo = description.targetSettingsInfo(for: target) {
                 platformAndSDKVariantPerTarget[target] = BuildRequestContext.PlatformAndSDKVariant(platform: settingsInfo.platformName.flatMap { core.platformRegistry.lookup(name: $0) }, sdkVariant: settingsInfo.sdkVariantName)
             } else {
                 assertionFailure("missing target settings info for '\(target.target.name)' in the build description")
