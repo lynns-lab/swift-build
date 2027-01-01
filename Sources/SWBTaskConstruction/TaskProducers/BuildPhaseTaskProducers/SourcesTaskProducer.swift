@@ -434,8 +434,12 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         if library.usesFallback {
                             warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                         }
-                    } else if objectLibraryIndices[absolutePath] != nil {
-                        continue
+                    } else {
+                        if objectLibraryIndices[absolutePath] != nil { continue }
+                        if let name = scope.objectLibrarySliceNames(for: scope).first(where: { context.hasPrebuiltObjectLibrary(at: absolutePath.join($0)) }) {
+                            objectLibraryAliases = [absolutePath]
+                            absolutePath = absolutePath.join(name)
+                        }
                     }
                 } else if variantAware, let reference {
                     // Ld's image suffix does not apply to objects passed by absolute path.
@@ -500,7 +504,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     if referenceTarget.usesSwift(context: context, objectLibrary: library) {
                         isKnownToUseSwift = true
                         // TODO: Possibly this algorithm should move to looking at TARGET_TRIPLES rather than ARCHS, but there is likely some work to do there as initial exploration indicated that the Settings object for the referenceTarget ended up with a surprising set of triples (for the same set of architectures). But this likely won't be necessary until there are clients using triples (rather than component inputs) which go through this code path.
-                        var architectures = scope.evaluate(BuiltinMacros.ARCHS)
+                        // Each object library already represents one producer slice, which can
+                        // also serve a different architecture in its cohort.
+                        var architectures = objectLibraryScope == nil ? scope.evaluate(BuiltinMacros.ARCHS) : [scope.evaluate(BuiltinMacros.CURRENT_ARCH)]
                         var processedArchitectures: Set<String> = []
                         while !architectures.isEmpty {
                             let originalArch = architectures.removeFirst()
@@ -510,7 +516,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                             processedArchitectures.insert(originalArch)
                             let scope: MacroEvaluationScope
                             do {
-                                scope = try (objectLibraryScope ?? settings.globalScope).subscope(bindingTripleForArch: originalArch)
+                                scope = try objectLibraryScope ?? settings.globalScope.subscope(bindingTripleForArch: originalArch)
                             } catch {
                                 let project = context.workspaceContext.workspace.project(for: referenceTarget)
                                 context.error("Internal error: \(error) creating triple for arch '\(originalArch)' for referenced target '\(referenceTarget.name)' in project '\(project.name)' in SourcesTaskProducer.computeLibraries().")
@@ -523,14 +529,15 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                                 continue
                             }
                             // Binding the architecture may change how we evaluate $(ARCHS). Ensure we process any new architectures.
-                            for potentiallyNewArch in scope.evaluate(BuiltinMacros.ARCHS) {
-                                if !processedArchitectures.contains(potentiallyNewArch) {
-                                    architectures.append(potentiallyNewArch)
+                            if objectLibraryScope == nil {
+                                for potentiallyNewArch in scope.evaluate(BuiltinMacros.ARCHS) {
+                                    if !processedArchitectures.contains(potentiallyNewArch) {
+                                        architectures.append(potentiallyNewArch)
+                                    }
                                 }
                             }
-                            // Recompute arch as it will be interpolated in settings below, in case binding the architecture condition produced a value other than the original literal.
-                            let arch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
-                            if arch == "undefined_arch" {
+                            let producerArch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
+                            if producerArch == "undefined_arch" {
                                 // If we end up with an undefined architecture here, the settings we use to compute the
                                 // AST path and additional linker args below will be incorrect. This state is undesirable,
                                 // but recoverable, so do not record these incorrect paths.
@@ -543,6 +550,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                                 }
                                 continue
                             }
+                            let arch = objectLibraryScope == nil ? producerArch : originalArch
                             let moduleName = scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME)
                             let moduleFileDir = scope.evaluate(BuiltinMacros.PER_SLICE_MODULE_FILE_DIR)
                             swiftModulePaths[arch] = moduleFileDir.join(moduleName + ".swiftmodule")
@@ -863,6 +871,10 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
                 continue
             } else if fileType.conformsTo(identifier: "compiled.object-library") {
+                var inputs = library?.inputs ?? [absolutePath]
+                if library == nil && context.hasPrebuiltObjectLibrary(at: absolutePath) {
+                    inputs.append(absolutePath.join("args.resp"))
+                }
                 let specifier = LinkerSpec.LibrarySpecifier(
                     kind: .objectLibrary,
                     path: absolutePath,
@@ -871,7 +883,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     isKnownToUseSwift: isKnownToUseSwift,
                     swiftModulePaths: swiftModulePaths,
                     swiftModuleAdditionalLinkerArgResponseFilePaths: swiftModuleAdditionalLinkerArgResponseFilePaths,
-                    explicitDependencies: library?.inputs ?? [absolutePath],
+                    explicitDependencies: inputs,
                 )
                 let index = objectLibraryIndices[absolutePath] ?? objectLibraryAliases.compactMap { objectLibraryIndices[$0] }.first ?? librarySpecifiers.count
                 if index == librarySpecifiers.count {
@@ -1065,6 +1077,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
             // Record the individual binaries we create.  These may be thin (single-arch), or they might be fat (produced using the cohort arch support).
             var perArchBinaries = [Path]()
+            var objectSlices: [(name: String, inputs: [FileToBuild])] = []
+            var objectAssembler: ObjectLibraryAssemblerSpec?
             var perArchPreviewDylibBinaries = [Path]()
             var perArchInjectionDylibBinaries = [Path]()
 
@@ -1279,7 +1293,10 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
 
                 // Create the linker task.  If we have no input files but decide to create the task anyway, then this task will rely on gate tasks to be properly ordered (which is what happens for the prelinked object file task above if there are no input files).
-                if createLinkerTask {
+                if createLinkerTask, baseTriples.count > 1, let assembler = linkerSpec as? ObjectLibraryAssemblerSpec {
+                    objectAssembler = assembler
+                    objectSlices.append((scope.evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED), linkerInputNodes.map { FileToBuild(context: context, absolutePath: $0.path) }))
+                } else if createLinkerTask {
                     // Compute the output path.
                     let output: Path
                     let commandOrderingOutputs: [any PlannedNode]
@@ -1537,7 +1554,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             }
 
             // If nothing was built, we are done with this variant.
-            if perArchBinaries.isEmpty {
+            if perArchBinaries.isEmpty && objectSlices.isEmpty {
                 continue
             }
 
@@ -1545,8 +1562,12 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 await self.context.settings.productType?.addInstallAPITasks(self, scope, context.tapiSpec.discoveredCommandLineToolSpecInfo(context, scope, context.globalProductPlan.delegate) as? DiscoveredTAPIToolSpecInfo, &tasks, destination: .eagerLinkingTBDDir)
             }
 
-            // Lipo the linked binaries if there's more than one of them.
-            if perArchBinaries.count > 1 {
+            if let objectAssembler {
+                await appendGeneratedTasks(&tasks, options: [.linking, .linkingRequirement, .unsignedProductRequirement]) { delegate in
+                    let cbc = CommandBuildContext(producer: context, scope: scope, inputs: objectSlices.flatMap(\.inputs), output: binaryOutput, commandOrderingOutputs: [linkedBinaryNode])
+                    await objectAssembler.constructMultiSliceTask(cbc, delegate, slices: objectSlices.map { ($0.name, $0.inputs.count) })
+                }
+            } else if perArchBinaries.count > 1 {
                 await appendGeneratedTasks(&tasks, options: [.linking, .linkingRequirement, .unsignedProductRequirement]) { delegate in
                     await context.lipoSpec.constructTasks(CommandBuildContext(producer: context, scope: scope, inputs: perArchBinaries.map { FileToBuild(context: context, absolutePath: $0) }, output: binaryOutput, commandOrderingOutputs: [linkedBinaryNode]), delegate)
                 }

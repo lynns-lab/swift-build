@@ -206,6 +206,7 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
         try await withTemporaryDirectory { tmpDirPath in
             let root = tmpDirPath.join("Object Libraries")
             let input = directReference ? "value.h" : "value.swift"
+            let archs = directReference ? ["arm64", "x86_64"] : ["arm64"]
             let toolInputs = directReference ? ["Outer", "Inner"] : ["Outer"]
             let project = TestProject(
                 "Project",
@@ -221,6 +222,8 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                     "DSTROOT": root.join("dst").str,
                     "SWIFT_VERSION": try await swiftVersion,
                     "LINKER_DRIVER": "auto",
+                    "ARCHS": archs.joined(separator: " "),
+                    "MACOSX_DEPLOYMENT_TARGET": "15.0",
                     "BUILD_VARIANTS": "normal debug",
                     "ENABLE_VARIANT_AWARE_STATIC_LINKING": "YES",
                 ])],
@@ -240,7 +243,7 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                     TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [
                         TestSourcesBuildPhase([TestBuildFile(input)]),
                     ], buildRules: directReference ? [
-                        TestBuildRule(filePattern: "*.h", script: #"cp "$INPUT_FILE_PATH" "$SCRIPT_OUTPUT_FILE_0""#, outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/value.swift"]),
+                        TestBuildRule(filePattern: "*.h", script: #"cp "$INPUT_FILE_PATH" "$SCRIPT_OUTPUT_FILE_0""#, outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/$(CURRENT_ARCH)/value.swift"]),
                     ] : []),
                 ])
             let workspace = TestWorkspace("Test", sourceRoot: root, projects: [project])
@@ -252,35 +255,60 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
                 $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 0 }\n"
             }
 
+            let parameters = BuildParameters(configuration: "Debug", overrides: ["ONLY_ACTIVE_ARCH": "NO"])
+            if directReference {
+                let oldProduct = root.join("Project/build/UninstalledProducts/macosx/Inner_debug.objlib")
+                try tester.fs.createDirectory(oldProduct.dirname, recursive: true)
+                try tester.fs.symlink(oldProduct, target: root.join("removed"))
+            }
             try await tester.fs.writePlist(root.join("Project/Tool.entitlements"), .plDict([:]))
-            try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
+            try await tester.checkBuild(parameters: parameters, runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
                 results.checkNoDiagnostics()
                 for name in ["Tool", "Tool_debug"] {
                     results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("CodeSign"), .matchRuleItemBasename(name))
                 }
-                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
-                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence, .suffix("/Outer_debug.objlib/args.resp"), .anySequence])
-                    #expect(task.commandLineAsStrings.filter { $0.hasSuffix("/Inner_debug.objlib/args.resp") }.count == 1)
+                for arch in archs {
+                    let response = directReference ? "/\(arch)/args.resp" : "/args.resp"
+                    results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug"), .matchRuleItemPattern(.suffix(directReference ? "/\(arch)/Binary/Tool_debug" : "/Tool_debug"))) { task in
+                        task.checkCommandLineMatches([.suffix("swiftc"), .anySequence, .suffix("/Outer_debug.objlib" + response), .anySequence])
+                        #expect(task.commandLineAsStrings.filter { $0.hasSuffix("/Inner_debug.objlib" + response) }.count == 1)
+                    }
+                }
+                if directReference {
+                    results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("CreateUniversalBinary"), .matchRuleItem("debug"))
+                    let binary = try MachO(reader: BinaryReader(data: tester.fs.read(root.join("dst/usr/local/bin/Tool_debug"))))
+                    #expect(try binary.slices().map(\.arch).sorted() == archs)
+                    results.checkNoTask(.matchTargetName("Inner"), .matchRuleType("CreateUniversalBinary"))
                 }
             }
-            try await tester.checkNullBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"])
+            try await tester.checkNullBuild(parameters: parameters, runDestination: .macOS, persistent: true, signableTargets: ["Tool"])
 
             try await tester.fs.writeFileContents(root.join("Project").join(input)) {
                 $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 42 }\n"
             }
-            try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
+            try await tester.checkBuild(parameters: parameters, runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
                 results.checkNoDiagnostics()
                 results.checkTaskExists(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
-                results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal"))
+                #expect(results.getTasks(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal")).count == archs.count)
             }
-            let parameters = BuildParameters(configuration: "Debug")
+            let thin = BuildParameters(configuration: "Debug", overrides: ["ARCHS": "arm64", "ONLY_ACTIVE_ARCH": "NO"])
             let tool = try #require(tester.workspace.allTargets.first { $0.name == "Tool" })
-            let request = BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: tool)], dependencyScope: .buildRequest, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
-            try await tester.checkBuildDescription(parameters, runDestination: .macOS, buildRequest: request, signableTargets: ["Tool"]) { results in
+            let request = BuildRequest(parameters: thin, buildTargets: [.init(parameters: thin, target: tool)], dependencyScope: .buildRequest, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            try await tester.checkBuildDescription(thin, runDestination: .macOS, buildRequest: request, signableTargets: ["Tool"]) { results in
                 results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
-                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence])
+                    let response = directReference ? "/arm64/args.resp" : "/args.resp"
+                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence, .suffix("/Outer_debug.objlib" + response), .anySequence, .suffix("/Inner_debug.objlib" + response), .anySequence])
                 }
                 results.checkNoDiagnostics()
+            }
+            if directReference {
+                for build in [thin, parameters] {
+                    try await tester.checkBuild(parameters: build, runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
+                        results.checkNoDiagnostics()
+                    }
+                }
+                let product = root.join("Project/build/UninstalledProducts/macosx/Inner.objlib")
+                #expect(try tester.fs.listdir(product).sorted() == archs)
             }
         }
     }

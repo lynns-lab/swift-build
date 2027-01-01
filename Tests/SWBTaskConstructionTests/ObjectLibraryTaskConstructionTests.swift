@@ -198,6 +198,57 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         }
     }
 
+    @Test(.requireSDKs(.macOS))
+    func installObjectLibraryWithTripleIndexedSlices() async throws {
+        let project = TestProject("Project", groupTree: TestGroup("Sources", children: [TestFile("value.c")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: [
+                "PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGNING_ALLOWED": "NO",
+                "USE_TRIPLE_INDEXED_SLICES": "YES", "INSTALL_MODE_FLAG": "755",
+                "TARGET_TRIPLES": "arm64-apple-ios18.0-macabi",
+            ]),
+        ], targets: [
+            TestStandardTarget("Library", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["TARGET_TRIPLES": "arm64-apple-macos15.0 arm64-apple-ios18.0-macabi x86_64-apple-macos15.0", "SKIP_INSTALL": "NO", "INSTALL_PATH": "/usr/local/lib"]),
+            ], buildPhases: [TestSourcesBuildPhase(["value.c"])]),
+            TestStandardTarget("Staged", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["PRODUCT_NAME": "Library", "SKIP_INSTALL": "NO", "INSTALL_PATH": "/usr/local/staged", "DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS": "YES", "TARGET_TRIPLES": "arm64-apple-macos15.0", "USE_TRIPLE_INDEXED_SLICES": "NO"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase([]),
+                TestCopyFilesBuildPhase([TestBuildFile(.target("Library"))], destinationSubfolder: .absolute, destinationSubpath: "$(INSTALL_PATH)", onlyForDeployment: false),
+            ], dependencies: ["Library"], productReferenceName: "Library.objlib"),
+            TestStandardTarget("Client", type: .staticLibrary, buildPhases: [
+                TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Staged"))]),
+            ], dependencies: ["Staged"]),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), project)
+        await tester.checkBuild(BuildParameters(action: .install, configuration: "Debug"), runDestination: .macOS, targetName: "Client", fs: localFS) { results in
+            results.checkTask(.matchTargetName("Library"), .matchRuleType("SetMode")) { task in
+                results.checkTaskFollows(task, .matchRuleType("AssembleObjectLibrary"))
+            }
+            results.checkTask(.matchTargetName("Client"), .matchRuleType("Libtool")) { task in
+                task.checkCommandLineMatches([.anySequence, .suffix("/staged/Library.objlib/arm64-apple-ios-macabi/args.resp"), .anySequence])
+            }
+            results.checkNoTask(.matchTargetName("Library"), .matchRuleType("CreateUniversalBinary"))
+            results.checkNoDiagnostics()
+        }
+        try await withTemporaryDirectory { root in
+            let parameters = BuildParameters(action: .install, configuration: "Debug", overrides: ["DSTROOT": root.str])
+            let target = try #require(tester.workspace.target(named: "Client"))
+            let request = BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: target)], dependencyScope: .buildRequest, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            for name in ["arm64-apple-macos", "arm64-apple-ios-macabi"] {
+                let path = root.join("usr/local/staged/Library.objlib").join(name)
+                try localFS.createDirectory(path, recursive: true)
+                try localFS.write(path.join("args.resp"), contents: "value.o")
+            }
+            await tester.checkBuild(parameters, runDestination: .macOS, buildRequest: request, fs: localFS) { results in
+                results.checkTask(.matchTargetName("Client"), .matchRuleType("Libtool")) { task in
+                    task.checkCommandLineMatches([.anySequence, .suffix("/staged/Library.objlib/arm64-apple-ios-macabi/args.resp"), .anySequence])
+                }
+                results.checkNoDiagnostics()
+            }
+        }
+    }
+
     @Test(.requireSDKs(.macOS), arguments: [DependencyScope.workspace, .buildRequest])
     func nestedObjectLibraryInputs(dependencyScope: DependencyScope) async throws {
         let settings = try await [
@@ -312,7 +363,17 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
         try fs.createDirectory(Path("/tmp/Test/Package/Copied.objlib"), recursive: true)
         try fs.write(Path("/tmp/Test/Package/Headers.xcfilelist"), contents: "$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/Generated.h")
         try fs.write(Path("/tmp/Test/Package/Outputs.xcfilelist"), contents: "$(TARGET_BUILD_DIR)/Scripted.objlib/args.resp\n$(TARGET_BUILD_DIR)/Scripted.objlib/input.o")
+        let arch = RunDestinationInfo.macOS.targetArchitecture
+        let triple = "\(arch)-apple-macos"
+        if dependencyScope == .workspace {
+            let slice = Path("/tmp/Test/Package/Copied.objlib").join(arch)
+            try fs.createDirectory(slice, recursive: true)
+            try fs.write(slice.join("args.resp"), contents: "input.o")
+        }
         if dependencyScope == .buildRequest {
+            let slice = Path("/tmp/Test/Package/Prebuilt.objlib").join(triple)
+            try fs.createDirectory(slice, recursive: true)
+            try fs.write(slice.join("args.resp"), contents: "input.o")
             let products = Path("/tmp/Test/Package/build/Development")
             for name in ["Outer.objlib", "Inner.objlib", "Inner_debug.objlib", "Filtered_debug.objlib", "Prelinked.objlib", "Prelinked_debug.objlib", "Named.objlib", "Named_debug.objlib", "Generated.objlib", "Scripted.objlib", "Copied.objlib", "Custom_debug.objlib"] {
                 try fs.createDirectory(products.join(name), recursive: true)
@@ -341,13 +402,18 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                 let suffix = variant == "normal" ? "" : "_debug"
                 results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem(variant)) { task in
                     let arguments = Array(task.commandLineAsStrings)
-                    var expected = ["Outer.objlib", "Inner\(suffix).objlib", "Prebuilt.objlib"]
+                    var expected = ["Outer.objlib", "Inner\(suffix).objlib"]
+                    if dependencyScope == .workspace { expected.append("Prebuilt.objlib") }
                     if variant == "debug" {
                         expected.append("Filtered_debug.objlib")
                     }
                     expected += ["Prelinked\(suffix).objlib", "Named\(suffix).objlib"]
                     if variant == "normal" {
-                        expected += ["Generated.objlib", "Scripted.objlib", "Copied.objlib", "Vendor.objlib"]
+                        expected += ["Generated.objlib", "Scripted.objlib"]
+                        if dependencyScope == .buildRequest { expected.append("Copied.objlib") }
+                        expected.append("Vendor.objlib")
+                        let copySlice = dependencyScope == .workspace ? "/\(arch)" : ""
+                        #expect(arguments.contains { $0.hasSuffix("/Copied.objlib\(copySlice)/args.resp") })
                     } else {
                         expected.append("Custom_debug.objlib")
                     }
@@ -363,7 +429,12 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
                             #expect(task.inputs.contains { $0.path.str.hasSuffix("/Scripted.objlib/input.o") })
                         }
                     }
-                    #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib/args.resp"))
+                    let slice = dependencyScope == .buildRequest ? "/\(triple)" : ""
+                    let response = "/tmp/Test/Package/Prebuilt.objlib\(slice)/args.resp"
+                    #expect(arguments.contains("@" + response))
+                    if dependencyScope == .buildRequest {
+                        #expect(task.inputs.contains { $0.path.str == response })
+                    }
                     #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp") == (variant == "normal"))
                     task.checkCommandLineMatches([.anySequence, .suffix("/Inner\(suffix).objlib/args.resp"), .anySequence, "-lSupport", .anySequence])
                     let modules = arguments.filter { $0.hasSuffix("/Inner.swiftmodule") }
