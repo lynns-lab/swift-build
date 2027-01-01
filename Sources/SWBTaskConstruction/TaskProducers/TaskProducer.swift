@@ -856,6 +856,17 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
             return false
         }
 
+        if let configuredTarget, let outputs = globalProductPlan.objectLibraryOutputs[configuredTarget] {
+            let product = scope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(scope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+            return outputs.contains(product) || outputs.contains(product.join("args.resp"))
+        }
+
+        // Otherwise, we are producing a binary if we have a Sources build phase and either that phase is not empty or we're generating a versioning stub file.
+        guard let target = configuredTarget?.target as? SWBCore.BuildPhaseTarget,
+            let sourcesBuildPhase = target.sourcesBuildPhase else {
+            return false
+        }
+
         // Merging linked libraries produces a binary even with no object files in this variant.
         if scope.evaluate(BuiltinMacros.MERGE_LINKED_LIBRARIES), scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("build") {
             return true
@@ -865,12 +876,6 @@ public class TaskProducerContext: StaleFileRemovalContext, BuildFileResolution
         // FIXME: This is nasty.  See SourcesTaskProducer.generateTasks() for handling of GENERATE_PRELINK_OBJECT_FILE.
         guard !scope.evaluate(BuiltinMacros.GENERATE_PRELINK_OBJECT_FILE) else {
             return true
-        }
-
-        // Otherwise, we are producing a binary if we have a Sources build phase and either that phase is not empty or we're generating a versioning stub file.
-        guard let target = configuredTarget?.target as? SWBCore.BuildPhaseTarget,
-            let sourcesBuildPhase = target.sourcesBuildPhase else {
-            return false
         }
 
         let context = BuildFilesProcessingContext(scope)
@@ -1846,17 +1851,16 @@ struct ObjectLibraryProduct {
     let usesFallback: Bool
 
     fileprivate func hasObjectInputs(_ filters: BuildFilesProcessingContext, dependencies: [FrameworksPhaseInput]) -> Bool {
+        if let outputs = resolver.context.globalProductPlan.objectLibraryOutputs[resolver.producer] {
+            return outputs.contains(path) || outputs.contains(path.join("args.resp"))
+        }
         guard let target = resolver.producer.target as? StandardTarget else { return false }
-        // A script or copy phase can install the product without compiling sources.
-        if target.buildPhases.contains(where: { phase in
-            if let script = phase as? ShellScriptBuildPhase {
-                return !script.outputFileListPaths.isEmpty || script.outputFilePaths.contains { output in
-                    let destination = resolver.settings.project?.sourceRoot.join(resolver.settings.globalScope.evaluate(output)).normalize()
-                    return destination == path || destination == path.join("args.resp")
-                }
-            }
-            return phase is CopyFilesBuildPhase && target.sourcesBuildPhase == nil
-        }) { return true }
+        // A request-only build may consume previously installed outputs without
+        // scheduling the script, copy phase, or custom task that supplies them.
+        if resolver.configuredTarget == nil && (!target.customTasks.isEmpty || target.buildPhases.contains(where: { $0 is ShellScriptBuildPhase || $0 is CopyFilesBuildPhase })) {
+            resolver.context.access(path: path)
+            if resolver.context.fs.exists(path) { return true }
+        }
         guard let sources = target.sourcesBuildPhase else { return false }
         return scope.evaluate(BuiltinMacros.GENERATE_PRELINK_OBJECT_FILE)
             || resolver.hasObjectProducingSources(sources, scope: scope, filters: filters)
@@ -1892,8 +1896,10 @@ extension BuildFileResolution {
     fileprivate func hasObjectProducingSources(_ sources: SourcesBuildPhase, scope: MacroEvaluationScope, filters: BuildFilesProcessingContext) -> Bool {
         sources.buildFiles.contains { file in
             guard let input = try? resolveBuildFileReference(file) else { return false }
-            // AppleScript doesn't produce object files, even transitively.
-            return input.fileType.identifier != "sourcecode.applescript" && !filters.isExcluded(input.absolutePath, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters)
+            // Header files and AppleScript do not generate object files.
+            return input.fileType.identifier != "sourcecode.applescript"
+                && !input.fileType.conformsToAny(workspaceContext.core.specRegistry.headerFileTypes)
+                && !filters.isExcluded(input.absolutePath, platformFilters: file.platformFilters, buildConfigurationFilters: file.buildConfigurationFilters)
         } || scope.generatesTestSources(filters) || scope.generatesAppleGenericVersioningFile(filters) || scope.generatesKernelExtensionModuleInfoFile(filters, settings, sources)
     }
 

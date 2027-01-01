@@ -476,8 +476,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             /// If this `BuildFile` is being produced by a target, capture the effective `Settings` for it.  `TaskProducerContext.settingsForProductReferenceTarget()` will resolve this to the actual settings for the `ConfiguredTarget` in the target dependency graph (as opposed to an older approach of applying the current configured target's parameters to the other target, which won't work if there are context-dependent overrides).
             var producingTargetSettings: Settings?
             if fileType.conformsTo(identifier: "compiled.object-library") {
-                // A prebuilt library without a producer in this plan has no SSAF task.
-                producingTargetSettings = objectLibraryScope == nil ? nil : settingsForRef
+                // Only the sources phase can produce an SSAF sidecar.
+                producingTargetSettings = (library?.resolver.producer.target as? StandardTarget)?.sourcesBuildPhase == nil ? nil : library?.resolver.settings
             } else if let configuredTarget = resolver.configuredTarget, let producingTarget = context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: configuredTarget)?.target.target {
                 producingTargetSettings = resolver.settingsForProductReferenceTarget(producingTarget, parameters: configuredTarget.parameters)
             }
@@ -2550,7 +2550,8 @@ private extension Target {
     func usesSwift(context: TaskProducerContext, objectLibraryScope: MacroEvaluationScope?) -> Bool {
         guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
         if let scope = objectLibraryScope {
-            return scope.generatesTestSources(BuildFilesProcessingContext(scope)) || phase.containsSwiftSources(context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
+            guard let swift = context.lookupFileType(identifier: "sourcecode.swift") else { return false }
+            return scope.generatesTestSources(BuildFilesProcessingContext(scope)) || phase.containsFiles(ofType: swift, context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
         }
         return phase.buildFiles.compactMap { try? context.resolveBuildFileReference($0).fileType }.filter { $0.conformsTo(context.getSpec("sourcecode.swift") as! FileTypeSpec) }.count > 0
     }

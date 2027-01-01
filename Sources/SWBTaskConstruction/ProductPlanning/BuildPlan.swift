@@ -12,6 +12,7 @@
 
 package import SWBUtil
 package import SWBCore
+import SWBMacro
 import Synchronization
 
 /// Information describing a complete build plan request.
@@ -169,7 +170,9 @@ package final class BuildPlan: StaleFileRemovalContext {
                 }
             }
 
-            await producersToEvaluate.parallelForEach(group: &group, maximumParallelism: 100) { productPlanResultContext, producer in
+            typealias Entry = (resultContext: ProductPlanResultContext, producer: any TaskProducer)
+            @Sendable func generate(_ entry: Entry) async {
+                let (productPlanResultContext, producer) = entry
                 progressContinuation.yield(())
                 if delegate.cancelled { return }
 
@@ -181,6 +184,30 @@ package final class BuildPlan: StaleFileRemovalContext {
                 aggregationQueue.async { [tasks] in
                     productPlanResultContext.addPlannedTasks(tasks)
                 }
+            }
+
+            // Object libraries may be assembled, copied, or supplied by a script. Plan
+            // those outputs first so consumers only link directories that will exist.
+            let libraries = productPlanResultContexts.filter {
+                $0.productPlan.forTarget != nil && $0.productPlan.taskProducerContext.settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib"
+            }
+            if libraries.isEmpty {
+                await producersToEvaluate.parallelForEach(group: &group, maximumParallelism: 100, generate)
+            } else {
+                let libraryIDs = Set(libraries.map(ObjectIdentifier.init))
+                func producesLibrary(_ entry: Entry) -> Bool {
+                    libraryIDs.contains(ObjectIdentifier(entry.resultContext)) && (entry.producer is SourcesTaskProducer || entry.producer is ShellScriptTaskProducer || entry.producer is CopyFilesTaskProducer || entry.producer is CustomTaskProducer)
+                }
+                await withTaskGroup(of: Void.self) { libraryGroup in
+                    await producersToEvaluate.filter(producesLibrary).parallelForEach(group: &libraryGroup, maximumParallelism: 100, generate)
+                }
+                await aggregationQueue.sync {}
+                for library in libraries {
+                    if let target = library.productPlan.forTarget {
+                        globalProductPlan.objectLibraryOutputs[target] = library.outputPaths
+                    }
+                }
+                await producersToEvaluate.lazy.filter { !producesLibrary($0) }.parallelForEach(group: &group, maximumParallelism: 100, generate)
             }
 
             // Wait for task production.
