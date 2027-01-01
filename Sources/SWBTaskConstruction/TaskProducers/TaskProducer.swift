@@ -1728,7 +1728,7 @@ extension TaskProducerContext {
         )
         // A scoped build can reuse a multi-architecture product even when the
         // current request selects only one architecture. Scripts may supply a flat library.
-        let slices = slice.objectLibrarySliceNames.flatMap { name in aliases.map { $0.join(name) } }
+        let slices = slice.objectLibrarySliceNames(for: scope).flatMap { name in aliases.map { $0.join(name) } }
         let directory = (slices + aliases).first { path in
             if let outputs {
                 if outputs.contains(path.join("args.resp")) { return true }
@@ -1737,7 +1737,7 @@ extension TaskProducerContext {
             }
             return library.configuredTarget == nil && hasPrebuiltObjectLibrary(at: path)
         }
-        let root = directory ?? (variantScope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE).count > 1 ? slices[0] : aliases[0])
+        let root = directory ?? (variantScope.evaluate(BuiltinMacros.TARGET_TRIPLES_BASE).count > 1 ? aliases[0].join(slice.evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED)) : aliases[0])
         let output: Path
         if outputs != nil, let source = globalProductPlan.objectLibraryCopySources[root],
            let name = try copiedObjectLibrarySlice(from: source, target: target, scope: scope) {
@@ -1780,11 +1780,11 @@ extension TaskProducerContext {
                 }
                 let producer = settings.globalScope.subscope(binding: BuiltinMacros.variantCondition, to: variant)
                 let slice = try producer.objectLibrarySlice(for: scope)
-                return slice.objectLibrarySliceNames.first { name in
+                return slice.objectLibrarySliceNames(for: scope).first { name in
                     paths.contains { outputs.contains($0.join(name)) || outputs.contains($0.join(name).join("args.resp")) }
                 }
             }
-            return scope.objectLibrarySliceNames.first { hasPrebuiltObjectLibrary(at: source.join($0)) }
+            return scope.objectLibrarySliceNames(for: scope).first { hasPrebuiltObjectLibrary(at: source.join($0)) }
         }
         return nil
     }
@@ -1987,12 +1987,14 @@ extension MacroEvaluationScope {
         return try subscope(bindingTripleForArch: base)
     }
 
-    /// Prebuilt libraries can use either per-architecture or per-triple directories.
-    var objectLibrarySliceNames: [String] {
-        let arch = evaluate(BuiltinMacros.COHORT_BASE_ARCH).nilIfEmpty ?? evaluate(BuiltinMacros.CURRENT_ARCH)
-        let triple = evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE_UNVERSIONED)
+    /// A staged library can contain more platforms than its copy target supports.
+    /// Prefer the exact consumer slice before a shared cohort slice.
+    func objectLibrarySliceNames(for consumer: MacroEvaluationScope) -> [String] {
+        let triple = consumer.evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE_UNVERSIONED)
+        let arch = consumer.evaluate(BuiltinMacros.CURRENT_ARCH)
         let configured = evaluate(BuiltinMacros.CURRENT_SLICE_UNVERSIONED)
-        return [configured, arch, triple].filter { !$0.isEmpty }.removingDuplicates()
+        let base = evaluate(BuiltinMacros.COHORT_BASE_ARCH)
+        return [triple, arch, configured, base].filter { !$0.isEmpty }.removingDuplicates()
     }
 
     var testAnchorPath: Path {

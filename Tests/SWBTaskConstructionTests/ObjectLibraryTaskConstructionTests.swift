@@ -231,6 +231,22 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
             results.checkNoTask(.matchTargetName("Library"), .matchRuleType("CreateUniversalBinary"))
             results.checkNoDiagnostics()
         }
+        try await withTemporaryDirectory { root in
+            let parameters = BuildParameters(action: .install, configuration: "Debug", overrides: ["DSTROOT": root.str])
+            let target = try #require(tester.workspace.target(named: "Client"))
+            let request = BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: target)], dependencyScope: .buildRequest, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            for name in ["arm64-apple-macos", "arm64-apple-ios-macabi"] {
+                let path = root.join("usr/local/staged/Library.objlib").join(name)
+                try localFS.createDirectory(path, recursive: true)
+                try localFS.write(path.join("args.resp"), contents: "value.o")
+            }
+            await tester.checkBuild(parameters, runDestination: .macOS, buildRequest: request, fs: localFS) { results in
+                results.checkTask(.matchTargetName("Client"), .matchRuleType("Libtool")) { task in
+                    task.checkCommandLineMatches([.anySequence, .suffix("/staged/Library.objlib/arm64-apple-ios-macabi/args.resp"), .anySequence])
+                }
+                results.checkNoDiagnostics()
+            }
+        }
     }
 
     @Test(.requireSDKs(.macOS), arguments: [DependencyScope.workspace, .buildRequest])

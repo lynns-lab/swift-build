@@ -436,7 +436,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         }
                     } else {
                         if objectLibraryIndices[absolutePath] != nil { continue }
-                        if let name = scope.objectLibrarySliceNames.first(where: { context.hasPrebuiltObjectLibrary(at: absolutePath.join($0)) }) {
+                        if let name = scope.objectLibrarySliceNames(for: scope).first(where: { context.hasPrebuiltObjectLibrary(at: absolutePath.join($0)) }) {
                             objectLibraryAliases = [absolutePath]
                             absolutePath = absolutePath.join(name)
                         }
@@ -536,8 +536,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                                     }
                                 }
                             }
-                            let arch = objectLibraryScope == nil ? scope.evaluate(BuiltinMacros.CURRENT_ARCH) : originalArch
-                            if arch == "undefined_arch" {
+                            let producerArch = scope.evaluate(BuiltinMacros.CURRENT_ARCH)
+                            if producerArch == "undefined_arch" {
                                 // If we end up with an undefined architecture here, the settings we use to compute the
                                 // AST path and additional linker args below will be incorrect. This state is undesirable,
                                 // but recoverable, so do not record these incorrect paths.
@@ -550,6 +550,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                                 }
                                 continue
                             }
+                            let arch = objectLibraryScope == nil ? producerArch : originalArch
                             let moduleName = scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME)
                             let moduleFileDir = scope.evaluate(BuiltinMacros.PER_SLICE_MODULE_FILE_DIR)
                             swiftModulePaths[arch] = moduleFileDir.join(moduleName + ".swiftmodule")
