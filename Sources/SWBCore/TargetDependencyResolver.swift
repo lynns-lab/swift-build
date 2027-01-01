@@ -368,7 +368,9 @@ fileprivate extension TargetDependencyResolver {
         // Apply the superimposed overrides discovered while creating the dependency closure.
         // FIXME: We could simplify all of this if we refactor the discovery logic to have a single data structure as the source of truth, and construct the other data structures from it after performing this postprocessing.
         let superimposedSpecializations = await resolver.superimposedSpecializations
+        var newAllTargets = OrderedSet<ConfiguredTarget>()
         var configuredTargetsToReplace = [ConfiguredTarget: ConfiguredTarget]()
+        // First build up a new dependency closure in allTargets.  Since this is a set, this will deduplicate any ConfiguredTargets which end up identical after the global overrides are applied..
         for configuredTarget in allTargets {
             if Task.isCancelled { break }
             if let allSuperimposedSpecializations = superimposedSpecializations[configuredTarget.target] {
@@ -381,15 +383,21 @@ fileprivate extension TargetDependencyResolver {
                         overridesToApply.addContents(of: superimposedProperties.overrides(configuredTarget, fullSettings))
                     }
                 }
+                // If we have any overrides to apply, then do so, add the new ConfiguredTarget to the list, record that we should replace it elsewhere, and continue.
                 if !overridesToApply.isEmpty {
                     let newParameters = configuredTarget.parameters.mergingOverrides(overridesToApply)
-                    configuredTargetsToReplace[configuredTarget] = ConfiguredTarget(parameters: newParameters, target: configuredTarget.target)
+                    let newConfiguredTarget = ConfiguredTarget(parameters: newParameters, target: configuredTarget.target)
+                    newAllTargets.append(newConfiguredTarget)
+                    configuredTargetsToReplace[configuredTarget] = newConfiguredTarget
+                    continue
                 }
             }
+            // If we didn't apply any overrides, then add the original ConfiguredTarget.
+            newAllTargets.append(configuredTarget)
         }
+        allTargets = newAllTargets
         // Now replace configured targets in other structures.  Again, since these structures use dictionaries and sets, this will deduplicate any items in those structures.
         if !configuredTargetsToReplace.isEmpty {
-            allTargets = OrderedSet(allTargets.map { configuredTargetsToReplace[$0] ?? $0 })
             var newConfiguredTargetsByTarget = [Target: Set<ConfiguredTarget>]()
             for (target, configuredTargets) in await resolver.configuredTargetsByTarget {
                 var newConfiguredTargets = Set<ConfiguredTarget>()
