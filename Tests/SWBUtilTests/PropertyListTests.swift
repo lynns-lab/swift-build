@@ -59,7 +59,7 @@ import SWBUtil
         }
 
         // Check that we can load property lists from JSON.
-        let plist = try PropertyList.fromJSONData(Array<UInt8>("{ \"a\":\"aValue\", \"b\": [\"1\", \"2\"] }".utf8))
+        let plist = try PropertyList.fromJSONData(Array<UInt8>("{ \"a\":\"aValue\", \"b\": [\"1\", \"2\", 1, 2.5] }".utf8))
         guard case .plDict(let items) = plist else {
             Issue.record()
             return
@@ -72,7 +72,7 @@ import SWBUtil
             Issue.record()
             return
         }
-        #expect(bItems == [PropertyListItem.plString("1"), PropertyListItem.plString("2")])
+        #expect(bItems == [.plString("1"), .plString("2"), .plInt(1), .plDouble(2.5)])
 
         // Check that we can load scalars
         let plist2 = try PropertyList.fromStringWithFormat("<plist><dict><key>a</key><real>3.14</real><key>b</key><true/><key>i</key><integer>1</integer></dict></plist>").propertyList
