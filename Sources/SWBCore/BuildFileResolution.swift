@@ -96,20 +96,20 @@ extension BuildFileResolution {
         let specLookupContext: any SpecLookupContext
         switch reference {
         case let productRef as ProductReference:
-            if let productRefTarget = productRef.target, let parameters = configuredTarget?.parameters {
-                settingsForRef = settingsForProductReferenceTarget(productRefTarget, parameters: parameters)
+            // A scoped build may read a target's existing product without scheduling that target.
+            if let productRefTarget = productRef.target, configuredTarget != nil || settings.target != nil {
+                settingsForRef = settingsForProductReferenceTarget(productRefTarget, parameters: configuredTarget?.parameters ?? settings.parameters)
                 filePathResolverForRef = settingsForRef.makeFilePathResolver(cacheResults: false)
                 specLookupContext = SpecLookupCtxt(specRegistry: settingsForRef.platform?.specRegistry ?? workspaceContext.core.specRegistry, platform: settingsForRef.platform)
             }
             else {
-                // If the product reference doesn't have a producing target, or we don't have a configured target, then... that's very weird.
                 settingsForRef = settings
                 filePathResolverForRef = filePathResolver
                 specLookupContext = self
             }
         default:
             settingsForRef = settings
-            filePathResolverForRef = filePathResolver
+            filePathResolverForRef = buildFile.packageFilePathResolver ?? filePathResolver
             specLookupContext = self
         }
 

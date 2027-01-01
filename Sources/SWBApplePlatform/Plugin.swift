@@ -387,7 +387,8 @@ enum RegisterExecutionPolicyExceptionStep: ProductPostprocessingStep {
 
         if context.productType?.conformsTo(identifier: "com.apple.product-type.library.static") == true ||
            context.productType?.conformsTo(identifier: "com.apple.product-type.framework.static") == true ||
-           context.productType?.conformsTo(identifier: "com.apple.product-type.objfile") == true {
+           context.productType?.conformsTo(identifier: "com.apple.product-type.objfile") == true ||
+           context.productType?.conformsTo(identifier: "org.swift.product-type.library.object") == true {
             return
         }
 

@@ -1448,7 +1448,7 @@ public final class LdLinkerSpec : GenericLinkerSpec, SpecIdentifierType, @unchec
                 return ([], [])
             case .objectLibrary:
                 let pathFlags = try specifier.absolutePathFlagsForLd(scope: scope)
-                return (pathFlags, [specifier.path])
+                return (pathFlags, specifier.explicitDependencies.isEmpty ? [specifier.path] : specifier.explicitDependencies)
             }
         }.reduce(([], [])) { (lhs, rhs) in (lhs.args + rhs.args, lhs.inputs + rhs.inputs) }
     }
@@ -1889,7 +1889,7 @@ public final class LibtoolLinkerSpec : GenericLinkerSpec, SpecIdentifierType, @u
                 return []
 
             case .objectLibrary:
-                inputPaths.append(specifier.path)
+                inputPaths.append(contentsOf: specifier.explicitDependencies.isEmpty ? [specifier.path] : specifier.explicitDependencies)
                 return ["@\(specifier.path.join("args.resp").str)"]
 
             case .dynamic, .textBased, .framework:

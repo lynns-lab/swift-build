@@ -4732,11 +4732,22 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
                 TestAggregateTarget(
                     "Aggregate",
                     dependencies: [
-                        "Tool",
+                        "Tool", "Scripted", "Custom",
                         "Framework",
                         "Application",
                     ]
                 ),
+                TestStandardTarget("Custom", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=profile]": "foo.c"]),
+                ], buildPhases: [TestSourcesBuildPhase(["foo.c"])], customTasks: [
+                    TestCustomTask(commandLine: ["cc", "$(SRCROOT)/foo.c", "-o", "$(TARGET_BUILD_DIR)/Custom_profile"], environment: [:], workingDirectory: "$(SRCROOT)", executionDescription: "Create profile", inputs: ["$(SRCROOT)/foo.c"], outputs: ["$(TARGET_BUILD_DIR)/Custom_profile"], enableSandboxing: false, preparesForIndexing: false),
+                ]),
+                TestStandardTarget("Scripted", type: .commandLineTool, buildConfigurations: [
+                    TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=profile]": "foo.c"]),
+                ], buildPhases: [
+                    TestSourcesBuildPhase(["foo.c"]),
+                    TestShellScriptBuildPhase(name: "Install Profile", originalObjectID: "InstallProfile", contents: #"cc "$SCRIPT_INPUT_FILE_0" -o "$SCRIPT_OUTPUT_FILE_0""#, inputs: ["$(SRCROOT)/foo.c"], outputs: ["$(TARGET_BUILD_DIR)/Scripted_profile"]),
+                ]),
                 TestStandardTarget(
                     "Tool",
                     type: .commandLineTool,
@@ -4764,6 +4775,8 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
         try fs.write(Path(SRCROOT).join("Info.plist"), contents: "<dict/>")
 
         await tester.checkBuild(runDestination: .macOS, fs: fs) { results in
+            results.checkTaskExists(.matchTargetName("Custom"), .matchRuleType("CodeSign"), .matchRuleItemBasename("Custom_profile"))
+            results.checkTaskExists(.matchTargetName("Scripted"), .matchRuleType("CodeSign"), .matchRuleItemBasename("Scripted_profile"))
             results.checkTarget("Tool") { target in
                 results.checkTask(.matchTarget(target), .matchRule(["CodeSign", "\(SRCROOT)/build/Debug/Tool_profile"])) { _ in }
                 results.checkTask(.matchTarget(target), .matchRule(["CodeSign", "\(SRCROOT)/build/Debug/Tool"])) { _ in }
@@ -8350,16 +8363,11 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
             let path2 = try await xcode.compileFramework(path: tmpDirPath.join("iphoneos"), platform: .iOS, infoLookup: infoLookup, archs: ["arm64", "arm64e"], useSwift: true, static: false)
             let path3 = try await xcode.compileFramework(path: tmpDirPath.join("iphonesimulator"), platform: .iOSSimulator, infoLookup: infoLookup, archs: ["x86_64"], useSwift: true, static: false)
 
-            let outputPath = tmpDirPath.join("Test/aProject/Sources/sample.xcframework")
+            let outputPath = tmpDirPath.join("Test/aPackageProject/Sources/sample.xcframework")
             let commandLine = ["createXCFramework", "-framework", path1.str, "-framework", path2.str, "-framework", path3.str, "-output", outputPath.str]
 
             let (result, message) = XCFramework.createXCFramework(commandLine: commandLine, currentWorkingDirectory: tmpDirPath, infoLookup: infoLookup)
             #expect(result, "unable to build xcframework: \(message)")
-
-            // We need a copy inside "aPackageProject/Sources" for the package case.
-            let packageOutputPath = tmpDirPath.join("Test/aPackageProject/Sources/sample.xcframework")
-            try localFS.createDirectory(packageOutputPath.dirname, recursive: true)
-            try localFS.copy(outputPath, to: packageOutputPath)
 
             let testWorkspace = TestWorkspace(
                 "Test",
@@ -8430,7 +8438,7 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
 
                 // Verify that the code signing task for the framework follows copying the XCFramework.
                 results.checkTask(.matchRuleType("CodeSign"), .matchRuleItem("\(SRCROOT.str)/build/Debug/F4.app")) { task in
-                    results.checkTaskFollows(task, .matchRuleType("Copy"), .matchRuleItem("\(SRCROOT.str)/Sources/sample.xcframework/macos-x86_64/sample.framework"))
+                    results.checkTaskFollows(task, .matchRuleType("Copy"), .matchRuleItem("\(outputPath.str)/macos-x86_64/sample.framework"))
                 }
             }
         }
@@ -8441,13 +8449,10 @@ fileprivate struct TaskConstructionTests: CoreBasedTests {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in
             let infoLookup = try await getCore()
             let frameworkPath = try await InstalledXcode.currentlySelected().compileFramework(path: tmpDirPath.join("macos"), platform: .macOS, infoLookup: infoLookup, archs: ["arm64"], useSwift: true, static: false)
-            let outputPath = tmpDirPath.join("Test/aProject/Sources/sample.xcframework")
+            let outputPath = tmpDirPath.join("Test/aPackageProject/Sources/sample.xcframework")
             let commandLine = ["createXCFramework", "-framework", frameworkPath.str, "-output", outputPath.str]
             let (result, message) = XCFramework.createXCFramework(commandLine: commandLine, currentWorkingDirectory: tmpDirPath, infoLookup: infoLookup)
             #expect(result, "unable to build xcframework: \(message)")
-            let packageOutputPath = tmpDirPath.join("Test/aPackageProject/Sources/sample.xcframework")
-            try localFS.createDirectory(packageOutputPath.dirname, recursive: true)
-            try localFS.copy(outputPath, to: packageOutputPath)
 
             let testWorkspace = TestWorkspace(
                 "Test",

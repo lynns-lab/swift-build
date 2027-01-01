@@ -139,12 +139,14 @@ package final class ProductPostprocessingTaskProducer: PhasedTaskProducer, TaskP
         addPostprocessingFunction("RegisterProduct", addProductRegistrationTasks, perVariant: false, .productPostprocessor)
 
         let variants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS)
+        let variantSubscopes = perVariantSubscopes(scope, variants: variants).filter {
+            variants.count == 1 || !(context.productType is StandaloneExecutableProductTypeSpec) || context.willProduceBinary($0.scope)
+        }
         for (name, fn, perVariant, mustFollow, mustPrecede) in postprocessingItems {
             // Force a new phase between each post-processing step.
             self.addTaskBarrier(name: "\(context.configuredTarget!.guid)-Barrier-\(name)", additionalStartNodes: mustFollow, additionalMustPrecedeTasks: mustPrecede)
 
             if perVariant {
-                let variantSubscopes = perVariantSubscopes(scope, variants: variants)
                 for variantSubscope in variantSubscopes {
                     await fn(variantSubscope.scope, &tasks)
                 }
@@ -408,6 +410,15 @@ package final class ProductPostprocessingTaskProducer: PhasedTaskProducer, TaskP
         return variants.contains("normal") ? "normal" : (variants.first ?? "normal")
     }
 
+    // Code signing mutates the signed path. A task producing that path needs
+    // another output so phase gates can order it before the mutation.
+    static func producesSigningInput(_ outputs: [any PlannedNode], context: TaskProducerContext) -> Bool {
+        guard context.signingSettings != nil else { return false }
+        return pathsToSign(context.settings.globalScope, context.settings).contains { item in
+            outputs.contains { $0.path == item.path }
+        }
+    }
+
     /// Returns a list of files to sign for the current product.
     /// - returns: An array of tuples consisting of:
     ///     - *pathToSign*: The path to the file to sign.
@@ -484,7 +495,8 @@ package final class ProductPostprocessingTaskProducer: PhasedTaskProducer, TaskP
             let isProducingBinary = context.willProduceBinary(scope)
 
             // If we're not going to be producing a product, we stop right now.
-            guard isSigningBinary ? isProducingBinary : isProducingProduct else { continue }
+            let requiresBinary = isSigningBinary || context.productType is StandaloneExecutableProductTypeSpec
+            guard requiresBinary ? isProducingBinary : isProducingProduct else { continue }
 
             // If we don't have an Info.plist (but the product type expects one), we can't ever code sign.
             if scope.effectiveInputInfoPlistPath().isEmpty && context.settings.productType?.hasInfoPlist == true {

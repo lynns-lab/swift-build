@@ -24,6 +24,30 @@ import SWBTaskConstruction
 @Suite
 fileprivate struct InstallAPITaskConstructionTests: CoreBasedTests {
     @Test(.requireSDKs(.macOS))
+    func installAPIWithPackageObjects() async throws {
+        let configuration = try await TestBuildConfiguration("Debug", buildSettings: [
+            "PRODUCT_NAME": "$(TARGET_NAME)", "SUPPORTS_TEXT_BASED_API": "YES", "TAPI_EXEC": tapiToolPath.str,
+            "GENERATE_INFOPLIST_FILE": "YES", "CODE_SIGNING_ALLOWED": "NO",
+        ])
+        let project = TestProject("Client", groupTree: TestGroup("Sources", children: []), buildConfigurations: [configuration], targets: [
+            TestStandardTarget("Client", type: .framework, buildPhases: [
+                TestSourcesBuildPhase([]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Support"))]),
+            ], dependencies: ["Support"]),
+        ])
+        let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("value.c")]), buildConfigurations: [configuration], targets: [
+            TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("Objects"))]), dependencies: ["Objects"]),
+            TestStandardTarget("Objects", type: .objectLibrary, buildPhases: [TestSourcesBuildPhase(["value.c"])]),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package]))
+        await tester.checkBuild(BuildParameters(action: .installAPI, configuration: "Debug"), runDestination: .macOS) { results in
+            results.checkTaskExists(.matchTargetName("Client"), .matchRuleType("GenerateTAPI"), .matchRuleItemBasename("Client.tbd"))
+            results.checkNoTask(.matchRuleType("AssembleObjectLibrary"))
+            results.checkNoDiagnostics()
+        }
+    }
+
+    @Test(.requireSDKs(.macOS))
     func tbdNotSignedWhenNotProduced() async throws {
         let testProject = try await TestProject(
             "aProject",
@@ -1659,15 +1683,17 @@ fileprivate struct InstallAPITaskConstructionTests: CoreBasedTests {
     /// This test makes sure RuleScriptExecution tasks are scheduled if
     /// `APPLY_RULES_IN_INSTALLAPI` is set, and also that they
     /// are not scheduled when it's not set.
-    @Test(.requireSDKs(.macOS), .requireXcode26())
-    func swiftInstallAPIBuildRuleScripts() async throws {
+    @Test(.requireSDKs(.macOS), .requireXcode26(), arguments: ["File2.swift", "Definition.h"])
+    func swiftInstallAPIBuildRuleScripts(input: String) async throws {
+        let generatesSwift = input.hasSuffix(".h")
+        let script = #"cp "$INPUT_FILE_PATH" "$SCRIPT_OUTPUT_FILE_0""#
         let sdkRoot = "macosx"
         let testProject = try await TestProject(
             "ProjectName",
             groupTree: TestGroup(
                 "SomeFiles", path: "Sources",
                 children: [
-                    TestFile("File2.swift"),
+                    TestFile(input),
                 ]),
             targets: [
                 TestStandardTarget(
@@ -1688,13 +1714,13 @@ fileprivate struct InstallAPITaskConstructionTests: CoreBasedTests {
                     ],
                     buildPhases: [
                         TestSourcesBuildPhase([
-                            TestBuildFile("File2.swift"),
+                            TestBuildFile(input),
                         ]),
                     ],
                     buildRules: [
-                        TestBuildRule(filePattern: "*.swift",
-                                      script: "cp $INPUT_FILE_PATH /tmp/b",
-                                      outputs: ["/tmp/b"])
+                        TestBuildRule(filePattern: generatesSwift ? "*.h" : "*.swift",
+                                      script: script,
+                                      outputs: [generatesSwift ? "$(DERIVED_FILES_DIR)/Generated.swift" : "$(DERIVED_FILES_DIR)/File2.stamp"])
                     ]
                 )
             ]
@@ -1712,8 +1738,11 @@ fileprivate struct InstallAPITaskConstructionTests: CoreBasedTests {
         ]
         await tester.checkBuild(BuildParameters(action: .installAPI, configuration: "Debug", overrides: overrides), runDestination: .macOS) { results in
             results.checkTarget("TargetName") { target in
+                if generatesSwift {
+                    results.checkTaskExists(.matchRuleType("GenerateTAPI"), .matchRuleItemBasename("ProductName.tbd"))
+                }
                 results.checkTask(.matchRuleType("RuleScriptExecution")) { task in
-                    task.checkCommandLineContains(["/bin/sh", "-c", "cp $INPUT_FILE_PATH /tmp/b"])
+                    task.checkCommandLineContains(["/bin/sh", "-c", script])
                 }
             }
         }

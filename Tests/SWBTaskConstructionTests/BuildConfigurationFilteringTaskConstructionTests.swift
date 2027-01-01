@@ -122,8 +122,8 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
         }
     }
 
-    @Test(.requireSDKs(.macOS))
-    func filteredPackageFrameworkExcludedFromAutoEmbed() async throws {
+    @Test(.requireSDKs(.macOS), arguments: ["Debug", "Development", "Release"])
+    func filteredPackageFrameworkExcludedFromAutoEmbed(configuration: String) async throws {
         let swiftCompilerPath = try await self.swiftCompilerPath
         let runDestination = RunDestinationInfo.macOS
 
@@ -135,18 +135,11 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
                     TestFile("AppSource.m"),
                 ]),
             buildConfigurations: [
-                TestBuildConfiguration("Debug", buildSettings: [
+                TestBuildConfiguration(configuration, buildSettings: [
                     "CODE_SIGNING_ALLOWED": "NO",
                     "GENERATE_INFOPLIST_FILE": "YES",
                     "PRODUCT_NAME": "$(TARGET_NAME)",
-                    "SDKROOT": runDestination.sdk,
-                    "SWIFT_EXEC": swiftCompilerPath.str,
-                    "SWIFT_VERSION": "5.0",
-                ]),
-                TestBuildConfiguration("Release", buildSettings: [
-                    "CODE_SIGNING_ALLOWED": "NO",
-                    "GENERATE_INFOPLIST_FILE": "YES",
-                    "PRODUCT_NAME": "$(TARGET_NAME)",
+                    "EXCLUDED_SOURCE_FILE_NAMES": "Excluded.framework OmittedDynamic.framework",
                     "SDKROOT": runDestination.sdk,
                     "SWIFT_EXEC": swiftCompilerPath.str,
                     "SWIFT_VERSION": "5.0",
@@ -176,6 +169,8 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
                 children: [
                     TestFile("PkgFwkASource.m"),
                     TestFile("PkgFwkBSource.m"),
+                    TestFile("Vendor.framework"),
+                    TestFile("Definition.h"),
                 ]),
             buildConfigurations: [
                 TestBuildConfiguration("Debug", buildSettings: [
@@ -186,32 +181,55 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
                     "SWIFT_EXEC": swiftCompilerPath.str,
                     "SWIFT_VERSION": "5.0",
                 ]),
-                TestBuildConfiguration("Release", buildSettings: [
-                    "CODE_SIGNING_ALLOWED": "NO",
-                    "GENERATE_INFOPLIST_FILE": "YES",
-                    "PRODUCT_NAME": "$(TARGET_NAME)",
-                    "SDKROOT": runDestination.sdk,
-                    "SWIFT_EXEC": swiftCompilerPath.str,
-                    "SWIFT_VERSION": "5.0",
-                ]),
             ],
             targets: [
-                // PkgFwkB is filtered to Release inside the package product's frameworks
-                // phase. PkgFwkA is unfiltered. Under Debug, only PkgFwkA should be
-                // auto-embedded into the consuming app.
+                // The package always selects Debug, even when the app builds Release.
                 TestPackageProductTarget(
                     "PackageProduct::PkgProduct",
                     frameworksBuildPhase: TestFrameworksBuildPhase([
-                        TestBuildFile(.target("PkgFwkA")),
+                        TestBuildFile(.target("PackageProduct::Nested"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
+                    ]),
+                    dependencies: ["PackageProduct::Nested"]
+                ),
+                TestPackageProductTarget(
+                    "PackageProduct::Nested",
+                    frameworksBuildPhase: TestFrameworksBuildPhase([
+                        TestBuildFile(.file("Vendor.framework"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
+                        TestBuildFile(.target("HeaderRule")),
+                        TestBuildFile(.target("Excluded"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
+                        TestBuildFile(.target("PkgFwkA"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
+                        TestBuildFile(.target("PackageProduct::Omitted"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters),
+                        TestBuildFile(.target("PackageProduct::ReleaseOnly"), buildConfigurationFilters: BuildConfigurationFilter.releaseFilters),
                         TestBuildFile(.target("PkgFwkB"), buildConfigurationFilters: BuildConfigurationFilter.releaseFilters),
                     ]),
-                    dependencies: ["PkgFwkA", "PkgFwkB"]
+                    dependencies: ["HeaderRule", "Excluded", "PkgFwkA", "PkgFwkB", "PackageProduct::Omitted", "PackageProduct::ReleaseOnly"]
                 ),
+                TestPackageProductTarget(
+                    "PackageProduct::Omitted",
+                    frameworksBuildPhase: TestFrameworksBuildPhase([]),
+                    dynamicTargetVariantName: "OmittedDynamic",
+                    buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["PACKAGE_BUILD_DYNAMICALLY": "YES"])]
+                ),
+                TestStandardTarget("OmittedDynamic", type: .framework, buildPhases: [TestSourcesBuildPhase(["PkgFwkBSource.m"])]),
+                TestPackageProductTarget(
+                    "PackageProduct::ReleaseOnly",
+                    frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("PkgFwkB"))]),
+                    dynamicTargetVariantName: "ReleaseOnlyDynamic",
+                    buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: ["PACKAGE_BUILD_DYNAMICALLY": "YES"])],
+                    dependencies: ["PkgFwkB"]
+                ),
+                TestStandardTarget("HeaderRule", type: .objectFile, buildPhases: [
+                    TestSourcesBuildPhase([TestBuildFile(.file("Definition.h"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters)]),
+                ], buildRules: [
+                    TestBuildRule(filePattern: "*.h", script: "true", outputs: ["$(DERIVED_FILES_DIR)/Definition.stamp"]),
+                ]),
+                TestStandardTarget("Excluded", type: .framework, buildPhases: [TestSourcesBuildPhase(["PkgFwkBSource.m"])]),
+                TestStandardTarget("ReleaseOnlyDynamic", type: .framework, buildPhases: [TestSourcesBuildPhase(["PkgFwkBSource.m"])]),
                 TestStandardTarget(
                     "PkgFwkA",
                     type: .framework,
                     buildPhases: [
-                        TestSourcesBuildPhase(["PkgFwkASource.m"]),
+                        TestSourcesBuildPhase([TestBuildFile(.file("PkgFwkASource.m"), buildConfigurationFilters: BuildConfigurationFilter.debugFilters)]),
                     ]
                 ),
                 TestStandardTarget(
@@ -227,12 +245,23 @@ fileprivate struct BuildConfigurationFilteringTaskConstructionTests: CoreBasedTe
         let testWorkspace = TestWorkspace("Test", projects: [appProject, pkgProject])
         let tester = try await TaskConstructionTester(getCore(), testWorkspace)
 
-        await tester.checkBuild(BuildParameters(configuration: "Debug"), runDestination: runDestination) { results in
-            // The unfiltered package framework should be auto-embedded into the app.
+        let parameters = BuildParameters(configuration: configuration, activeRunDestination: runDestination)
+        let targets = tester.workspace.projects.flatMap { $0.targets }.map { BuildRequest.BuildTargetInfo(parameters: parameters, target: $0) }
+        let request = BuildRequest(parameters: parameters, buildTargets: targets, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+        await tester.checkBuild(parameters, runDestination: nil, buildRequest: request) { results in
+            results.checkTask(.matchTargetName("AppTarget"), .matchRuleType("Ld")) { task in
+                let frameworks = task.commandLineAsStrings.filter { $0.contains(".framework/") }.map { Path($0).basename }
+                #expect(frameworks == ["PkgFwkA"])
+                task.checkCommandLineContains(["-framework", "Vendor"])
+                #expect(!task.inputs.contains { $0.path.basename == "HeaderRule.o" })
+            }
             results.checkTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("PkgFwkA.framework"))) { _ in }
 
-            // The release-only package framework must not be auto-embedded under Debug.
+            results.checkTaskExists(.matchTargetName("AppTarget"), .matchRuleType("Copy"), .matchRuleItemPattern(.suffix("Vendor.framework")))
+            results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("Excluded.framework")))
             results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("PkgFwkB.framework")))
+            results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("ReleaseOnlyDynamic.framework")))
+            results.checkNoTask(.matchTargetName("AppTarget"), .matchRuleItemPattern(.suffix("OmittedDynamic.framework")))
         }
     }
 }

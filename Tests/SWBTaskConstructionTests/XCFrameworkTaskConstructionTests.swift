@@ -20,6 +20,54 @@ import Foundation
 
 @Suite
 fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
+    @Test(.requireSDKs(.macOS))
+    func packageToolWithStaticXCFramework() async throws {
+        let project = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("Support.xcframework"), TestFile("source.c")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: [
+                "PRODUCT_NAME": "$(TARGET_NAME)",
+                "CODE_SIGN_IDENTITY": "-",
+                "DEPLOYMENT_LOCATION": "YES",
+                "ARCHS": "arm64",
+            ]),
+        ], targets: [
+            TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
+                TestSourcesBuildPhase([]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Support"))]),
+            ], dependencies: ["Support"]),
+            TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase(["Support.xcframework"])),
+            TestStandardTarget("StaticTool", type: .commandLineTool, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES": "source.c"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase(["source.c"]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("StaticProduct"))]),
+            ], dependencies: ["StaticProduct"]),
+            TestPackageProductTarget("StaticProduct", frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("Static"))]), dependencies: ["Static"]),
+        ])
+        let producer = try await TestProject("Producer", groupTree: TestGroup("Sources", children: [TestFile("value.c")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: ["LIBTOOL": libtoolPath.str, "MACH_O_TYPE": "staticlib", "PRODUCT_NAME": "$(TARGET_NAME)", "GENERATE_INFOPLIST_FILE": "YES"]),
+        ], targets: [TestStandardTarget("Static", type: .framework, buildPhases: [TestSourcesBuildPhase(["value.c"])])])
+        let core = try await getCore()
+        let tester = try TaskConstructionTester(core, TestWorkspace("Test", projects: [project, producer]))
+        let fs = PseudoFS()
+        let path = tester.workspace.projects[0].sourceRoot.join("Support.xcframework")
+        try fs.createDirectory(path, recursive: true)
+        let archive = try XCFramework(version: Version(1, 0), libraries: [
+            XCFramework.Library(libraryIdentifier: "macos-arm64", supportedPlatform: "macos", supportedArchitectures: ["arm64"], platformVariant: nil, libraryPath: Path("libSupport.a"), binaryPath: Path("libSupport.a"), headersPath: nil),
+        ])
+        try await XCFrameworkTestSupport.writeXCFramework(archive, fs: fs, path: path, infoLookup: core)
+        let parameters = BuildParameters(configuration: "Debug")
+        let targets = tester.workspace.projects[0].targets.map { BuildRequest.BuildTargetInfo(parameters: parameters, target: $0) }
+        let request = BuildRequest(parameters: parameters, buildTargets: targets, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+        await tester.checkBuild(parameters, runDestination: .macOS, buildRequest: request, fs: fs) { results in
+            results.checkTaskExists(.matchTargetName("StaticTool"), .matchRuleType("Ld"))
+            results.checkTaskExists(.matchTargetName("StaticTool"), .matchRuleType("CodeSign"), .matchRuleItemBasename("StaticTool"))
+            results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"))
+            results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("SymLink"), .matchRuleItemBasename("Tool"))
+            results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("CodeSign"), .matchRuleItemBasename("Tool"))
+            results.checkNoDiagnostics()
+        }
+    }
+
     @Test(.requireSDKs(.macOS, .iOS))
     func basicXCFrameworkUsage() async throws {
         let testProject = TestProject(

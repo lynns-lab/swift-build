@@ -69,8 +69,7 @@ final class CustomTaskProducer: PhasedTaskProducer, TaskProducer {
                 }
                 let taskSignature = md5Context.signature.asString
 
-                if outputs.isEmpty {
-                    // If there are no outputs, create a virtual output that can be wired up to gates
+                if outputs.isEmpty || ProductPostprocessingTaskProducer.producesSigningInput(outputs, context: context) {
                     outputs.append(delegate.createVirtualNode("CustomTask-\(taskSignature)"))
                 }
 

@@ -22,6 +22,43 @@ import SWBTaskExecution
 
 @Suite
 fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
+    @Test(.requireSDKs(.macOS))
+    func nestedPackageParameters() async throws {
+        let settings = ["PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGNING_ALLOWED": "NO", "GENERATE_INFOPLIST_FILE": "YES"]
+        let app = TestProject("App", groupTree: TestGroup("Sources", children: [TestFile("main.c")]), buildConfigurations: [
+            TestBuildConfiguration("Release", buildSettings: settings),
+        ], targets: [
+            TestStandardTarget("App", type: .application, buildPhases: [
+                TestSourcesBuildPhase(["main.c"]),
+                TestFrameworksBuildPhase([TestBuildFile(.target("Parent"))]),
+            ], dependencies: ["Parent"]),
+        ])
+        let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [TestFile("Vendor.framework")]), buildConfigurations: [
+            TestBuildConfiguration("Debug", buildSettings: settings),
+            TestBuildConfiguration("Release", buildSettings: settings),
+        ], targets: [
+            TestPackageProductTarget("Parent", frameworksBuildPhase: TestFrameworksBuildPhase([TestBuildFile(.target("Nested"))]), dependencies: ["Nested"]),
+            TestPackageProductTarget("Nested", frameworksBuildPhase: TestFrameworksBuildPhase([
+                TestBuildFile(.namedReference(name: "Vendor.objlib", fileTypeIdentifier: "compiled.object-library"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")]),
+                TestBuildFile(.file("Vendor.framework"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")]),
+            ])),
+        ])
+        let tester = try await BuildOperationTester(getCore(), TestWorkspace("Test", projects: [app, package]), simulated: true)
+        let release = BuildParameters(configuration: "Release")
+        let targets = tester.workspace.projects.flatMap { $0.targets }.map { target in
+            BuildRequest.BuildTargetInfo(parameters: target.name == "Nested" ? BuildParameters(configuration: "Debug") : release, target: target)
+        }
+        let request = BuildRequest(parameters: release, buildTargets: targets, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: false, useDryRun: false)
+        try await tester.checkBuildDescription(release, runDestination: .macOS, buildRequest: request) { results in
+            results.checkTask(.matchTargetName("App"), .matchRuleType("Ld")) { task in
+                task.checkCommandLineMatches([.anySequence, .suffix("/Vendor.objlib/args.resp"), .anySequence])
+                task.checkCommandLineContains(["-framework", "Vendor"])
+            }
+            results.checkTaskExists(.matchTargetName("App"), .matchRuleType("Copy"), .matchRuleItemPattern(.suffix("/Package/Vendor.framework")))
+            results.checkNoDiagnostics()
+        }
+    }
+
     @Test(.requireSDKs(.host))
     func objectLibraryBasics() async throws {
         try await withTemporaryDirectory { tmpDirPath async throws -> Void in
@@ -160,6 +197,90 @@ fileprivate struct ObjectLibraryBuildOperationTests: CoreBasedTests {
             try await tester.checkBuild(runDestination: .host) { results in
                 results.checkNoDiagnostics()
                 results.checkTaskExists(.matchRuleType("Ld"))
+            }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS), arguments: [false, true])
+    func nestedObjectLibraries(directReference: Bool) async throws {
+        try await withTemporaryDirectory { tmpDirPath in
+            let root = tmpDirPath.join("Object Libraries")
+            let input = directReference ? "value.h" : "value.swift"
+            let toolInputs = directReference ? ["Outer", "Inner"] : ["Outer"]
+            let project = TestProject(
+                "Project",
+                groupTree: TestGroup("Sources", children: [
+                    TestFile("main.c"), TestFile(input),
+                    TestFile("Forwarder.objlib", fileType: "compiled.object-library", sourceTree: .buildSetting("BUILT_PRODUCTS_DIR")),
+                ]),
+                buildConfigurations: [TestBuildConfiguration("Debug", buildSettings: [
+                    "PRODUCT_NAME": "$(TARGET_NAME)",
+                    "CODE_SIGN_IDENTITY": "-",
+                    "CODE_SIGN_ENTITLEMENTS": "Tool.entitlements",
+                    "DEPLOYMENT_LOCATION": directReference ? "YES" : "NO",
+                    "DSTROOT": root.join("dst").str,
+                    "SWIFT_VERSION": try await swiftVersion,
+                    "LINKER_DRIVER": "auto",
+                    "BUILD_VARIANTS": "normal debug",
+                    "ENABLE_VARIANT_AWARE_STATIC_LINKING": "YES",
+                ])],
+                targets: [
+                    TestStandardTarget("Tool", type: .commandLineTool, buildPhases: [
+                        TestSourcesBuildPhase([]),
+                        TestFrameworksBuildPhase(toolInputs.map { TestBuildFile(.target($0)) }),
+                    ], dependencies: toolInputs.map { TestTargetDependency($0) }),
+                    TestStandardTarget("Outer", type: .objectLibrary, buildPhases: [
+                        TestSourcesBuildPhase(["main.c"]),
+                        TestFrameworksBuildPhase([TestBuildFile(.file("Forwarder.objlib"))]),
+                    ], dependencies: ["Forwarder"]),
+                    TestStandardTarget("Forwarder", type: .objectLibrary, buildPhases: [
+                        TestSourcesBuildPhase([]),
+                        TestFrameworksBuildPhase([TestBuildFile(.target("Inner"))]),
+                    ], dependencies: ["Inner"], productReferenceName: "$(EXECUTABLE_NAME)"),
+                    TestStandardTarget("Inner", type: .objectLibrary, buildPhases: [
+                        TestSourcesBuildPhase([TestBuildFile(input)]),
+                    ], buildRules: directReference ? [
+                        TestBuildRule(filePattern: "*.h", script: #"cp "$INPUT_FILE_PATH" "$SCRIPT_OUTPUT_FILE_0""#, outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/value.swift"]),
+                    ] : []),
+                ])
+            let workspace = TestWorkspace("Test", sourceRoot: root, projects: [project])
+            let tester = try await BuildOperationTester(getCore(), workspace, simulated: false)
+            try await tester.fs.writeFileContents(root.join("Project/main.c")) {
+                $0 <<< "int value(void); int main(void) { return value(); }\n"
+            }
+            try await tester.fs.writeFileContents(root.join("Project").join(input)) {
+                $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 0 }\n"
+            }
+
+            try await tester.fs.writePlist(root.join("Project/Tool.entitlements"), .plDict([:]))
+            try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
+                results.checkNoDiagnostics()
+                for name in ["Tool", "Tool_debug"] {
+                    results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("CodeSign"), .matchRuleItemBasename(name))
+                }
+                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
+                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence, .suffix("/Outer_debug.objlib/args.resp"), .anySequence])
+                    #expect(task.commandLineAsStrings.filter { $0.hasSuffix("/Inner_debug.objlib/args.resp") }.count == 1)
+                }
+            }
+            try await tester.checkNullBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"])
+
+            try await tester.fs.writeFileContents(root.join("Project").join(input)) {
+                $0 <<< "@_cdecl(\"value\") public func value() -> Int32 { 42 }\n"
+            }
+            try await tester.checkBuild(runDestination: .macOS, persistent: true, signableTargets: ["Tool"]) { results in
+                results.checkNoDiagnostics()
+                results.checkTaskExists(.matchTargetName("Inner"), .matchRuleType("AssembleObjectLibrary"), .matchRuleItem("normal"))
+                results.checkTaskExists(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("normal"))
+            }
+            let parameters = BuildParameters(configuration: "Debug")
+            let tool = try #require(tester.workspace.allTargets.first { $0.name == "Tool" })
+            let request = BuildRequest(parameters: parameters, buildTargets: [.init(parameters: parameters, target: tool)], dependencyScope: .buildRequest, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+            try await tester.checkBuildDescription(parameters, runDestination: .macOS, buildRequest: request, signableTargets: ["Tool"]) { results in
+                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem("debug")) { task in
+                    task.checkCommandLineMatches([.suffix("swiftc"), .anySequence])
+                }
+                results.checkNoDiagnostics()
             }
         }
     }

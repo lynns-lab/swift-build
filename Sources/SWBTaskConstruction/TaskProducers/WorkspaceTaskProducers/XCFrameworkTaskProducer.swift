@@ -33,42 +33,18 @@ final class XCFrameworkTaskProducer: StandardTaskProducer, TaskProducer {
     }
 
     private func prepare(context: TaskProducerContext) {
-        let scope = context.settings.globalScope
-        let currentPlatformFilter = PlatformFilter(scope)
-
-        func recursiveBuildFilesForPackageProducts(phase: BuildPhaseWithBuildFiles) -> [BuildFile] {
-            var phases = [phase]
-            var enqueuedPhaseGUIDs: Set<String> = []
-            var buildFiles: [BuildFile] = []
-            while let phase = phases.first {
-                phases.removeFirst()
-                for file in phase.buildFiles {
-                    guard currentPlatformFilter.matches(file.platformFilters) else { continue }
-                    buildFiles.append(file)
-                    if case .targetProduct(let guid) = file.buildableItem, case let target as PackageProductTarget = context.workspaceContext.workspace.target(for: guid), let frameworksBuildPhase = target.frameworksBuildPhase {
-                        if !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                            phases.append(frameworksBuildPhase)
-                            enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
-                        }
-                    }
+        func xcframeworksFor(phase: BuildPhaseWithBuildFiles) -> [(reference: Reference, absolutePath: Path, fileType: FileTypeSpec)] {
+            var files: [(reference: Reference, absolutePath: Path, fileType: FileTypeSpec)] = []
+            context.forEachBuildFileIncludingPackages(in: phase) { file, _, resolver in
+                if let reference = try? context.workspaceContext.workspace.resolveBuildableItemReference(file.buildableItem, dynamicallyBuildingTargets: context.globalTargetInfoProvider.dynamicallyBuildingTargets),
+                   reference is FileReference {
+                    guard let fileType = context.lookupFileType(reference: reference), fileType.identifier == "wrapper.xcframework" else { return }
+                    files.append((reference, resolver().resolveAbsolutePath(reference, resolveParameterizedProductName: false), fileType))
+                } else if let resolved = try? context.resolveBuildFileReference(file), resolved.fileType.identifier == "wrapper.xcframework" {
+                    files.append(resolved)
                 }
             }
-            return buildFiles
-        }
-
-        func xcframeworksFor(phase: BuildPhaseWithBuildFiles?) -> [(reference: Reference, absolutePath: Path, fileType: FileTypeSpec)] {
-            guard let phase else { return [] }
-            return (recursiveBuildFilesForPackageProducts(phase: phase))
-                .compactMap({ buildFile -> (reference: Reference, absolutePath: Path, fileType: FileTypeSpec)? in
-                    guard currentPlatformFilter.matches(buildFile.platformFilters) else { return nil }
-                    if let reference = try? context.workspaceContext.workspace.resolveBuildableItemReference(buildFile.buildableItem, dynamicallyBuildingTargets: context.globalTargetInfoProvider.dynamicallyBuildingTargets),
-                       reference is FileReference {
-                        guard let fileType = context.lookupFileType(reference: reference), fileType.identifier == "wrapper.xcframework" else { return nil }
-                        return (reference, context.filePathResolver.resolveAbsolutePath(reference, resolveParameterizedProductName: false), fileType)
-                    }
-                    guard let resolved = try? context.resolveBuildFileReference(buildFile), resolved.fileType.identifier == "wrapper.xcframework" else { return nil }
-                    return resolved
-                })
+            return files
         }
 
         guard let configuredTarget = context.configuredTarget else {

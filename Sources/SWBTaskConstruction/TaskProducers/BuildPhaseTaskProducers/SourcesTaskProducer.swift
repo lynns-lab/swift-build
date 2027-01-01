@@ -343,7 +343,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
     /// Emit a warning when a static-library dependency does not build the variant the consumer is
     /// being built for, so the linker will silently fall back to the un-varianted product.
-    private func warnIfVariantMissingFromStaticDep(buildFile: BuildFile, fileType: FileTypeSpec, scope: MacroEvaluationScope) {
+    private func warnIfVariantMissingFromStaticDep(item: BuildFile.BuildableItem, fileType: FileTypeSpec, scope: MacroEvaluationScope) {
         // The warning can be disabled by DISABLE_VARIANT_AWARE_STATIC_LINKING_FALLBACK_WARNING
         guard !scope.evaluate(BuiltinMacros.DISABLE_VARIANT_AWARE_STATIC_LINKING_FALLBACK_WARNING) else { return }
 
@@ -353,11 +353,12 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
 
         // Only warn for statically-linked dependencies
         let isStaticInput = fileType.conformsTo(context.lookupFileType(identifier: "archive.ar")!)
-            || fileType.conformsTo(context.lookupFileType(identifier: "compiled.mach-o.objfile")!)
+            || fileType.conformsTo(identifier: "compiled.mach-o.objfile")
+            || fileType.conformsTo(identifier: "compiled.object-library")
         guard isStaticInput else { return }
 
         // Only warn for dependencies built in the same current build graph
-        guard case .targetProduct(let guid) = buildFile.buildableItem else { return }
+        guard case .targetProduct(let guid) = item else { return }
         guard let producerTarget = self.context.workspaceContext.workspace.target(for: guid) else { return }
         guard let configuredTarget = self.context.configuredTarget else { return }
 
@@ -374,7 +375,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         guard let frameworksPhase = frameworksBuildPhase else { return ([], []) }
 
         // Compute the flattened list of build files after expanding package product targets.
-        let buildFiles = context.computeFlattenedFrameworksPhaseBuildFiles(buildFilesContext)
+        let buildFiles = context.linkInputs(buildFilesContext, scope: scope)
+        var objectLibraryIndices = [Path: Int]()
 
         // Add libraries specifiers for each item in the phase.
         //
@@ -385,7 +387,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         // library dependencies that also have INVOKE_SSAF enabled (see ssafDependencySidecarPath below).
         var ssafDependencyInputs: [Path] = []
         let consumerInvokesSSAF = scope.evaluate(BuiltinMacros.INVOKE_SSAF)
-        for buildFile in buildFiles {
+        for (buildFile, owner, library) in buildFiles {
+            let resolver: any BuildFileResolution = owner ?? context
+
             // Package system libraries impart linker settings but have no binary to resolve.
             // Keep their references in the shared flattened list for eager-linking eligibility.
             if case .targetProduct(let guid) = buildFile.buildableItem,
@@ -395,41 +399,58 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             }
 
             // Resolve the buildable reference.
-            var (_, settingsForRef, absolutePath, fileType): (Reference, Settings?, Path, FileTypeSpec)
+            var (settingsForRef, absolutePath, fileType): (Settings?, Path, FileTypeSpec)
+            var objectLibraryScope: MacroEvaluationScope?
+            var objectLibraryAliases: [Path] = []
+            var libraryItem = buildFile.buildableItem
+            let reference: Reference?
 
-            switch buildFile.buildableItem {
-            case .reference, .targetProduct:
-                do {
-                    (_, settingsForRef, absolutePath, fileType) = try self.context.resolveBuildFileReference(buildFile)
-
-                    if scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING) {
-                        // Ld's `-image_suffix` selects the variant-suffixed sibling for static
-                        // archives linked with `-l`, but not for object files (which are always
-                        // passed to ld by absolute path). Re-resolve object files in the consumer's
-                        // variant so the producer's `$(EXECUTABLE_VARIANT_SUFFIX)` is picked up.
-                        if fileType.conformsTo(context.lookupFileType(identifier: "compiled.mach-o.objfile")!) {
-                            let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
-                            (_, settingsForRef, absolutePath, fileType) = try self.context.resolveBuildFileReference(buildFile, inVariant: variant)
-                        }
-                        // Emit a warning when the dependency is a static library or an object file, and does not build the variant we are currently building.
-                        warnIfVariantMissingFromStaticDep(buildFile: buildFile, fileType: fileType, scope: scope)
+            do {
+                switch buildFile.buildableItem {
+                case .reference, .targetProduct:
+                    (reference, settingsForRef, absolutePath, fileType) = try resolver.resolveBuildFileReference(buildFile)
+                case .namedReference(let name, let fileTypeIdentifier):
+                    reference = nil
+                    settingsForRef = nil
+                    absolutePath = resolver.namedObjectLibraryPath(buildFile) ?? Path(name)
+                    if let type = context.lookupFileType(identifier: fileTypeIdentifier) {
+                        fileType = type
+                    } else {
+                        context.error("Could not lookup file type '\(fileTypeIdentifier)'")
+                        continue
                     }
-                } catch WorkspaceErrors.missingPackageProduct(let packageName) {
-                    context.missingPackageProduct(packageName, buildFile, frameworksPhase)
-                    continue
-                } catch {
-                    context.error("Unable to resolve build file: \(buildFile) (\(error))")
-                    continue
                 }
-            case .namedReference(let name, let fileTypeIdentifier):
-                settingsForRef = nil
-                absolutePath = Path(name) // This path isn't actually absolute, but `LinkerSpec.LibrarySpecifier` supports that case.
-                if let type = context.lookupFileType(identifier: fileTypeIdentifier) {
-                    fileType = type
-                } else {
-                    context.error("Could not lookup file type '\(fileTypeIdentifier)'")
-                    continue
+
+                let isObjectLibrary = fileType.conformsTo(identifier: "compiled.object-library")
+
+                let variantAware = scope.evaluate(BuiltinMacros.ENABLE_VARIANT_AWARE_STATIC_LINKING)
+                if isObjectLibrary {
+                    if let library {
+                        absolutePath = library.path
+                        libraryItem = .targetProduct(guid: library.resolver.producer.target.guid)
+                        settingsForRef = library.resolver.settings
+                        objectLibraryAliases = library.aliases
+                        objectLibraryScope = library.scope
+                        if library.usesFallback {
+                            warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
+                        }
+                    } else if objectLibraryIndices[absolutePath] != nil {
+                        continue
+                    }
+                } else if variantAware, let reference {
+                    // Ld's image suffix does not apply to objects passed by absolute path.
+                    if fileType.conformsTo(identifier: "compiled.mach-o.objfile") {
+                        let variant = scope.evaluate(BuiltinMacros.CURRENT_VARIANT)
+                        (_, settingsForRef, absolutePath, fileType) = try context.resolveBuildFileReference(buildFile, reference: reference, inVariant: variant)
+                    }
+                    warnIfVariantMissingFromStaticDep(item: libraryItem, fileType: fileType, scope: scope)
                 }
+            } catch WorkspaceErrors.missingPackageProduct(let packageName) {
+                context.missingPackageProduct(packageName, buildFile, frameworksPhase)
+                continue
+            } catch {
+                context.error("Unable to resolve build file: \(buildFile) (\(error))")
+                continue
             }
 
             // Link using search paths unless the reference is in a different project, in which case we use a full path (to support legacy build locations, primarily).
@@ -453,11 +474,12 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             }
 
             /// If this `BuildFile` is being produced by a target, capture the effective `Settings` for it.  `TaskProducerContext.settingsForProductReferenceTarget()` will resolve this to the actual settings for the `ConfiguredTarget` in the target dependency graph (as opposed to an older approach of applying the current configured target's parameters to the other target, which won't work if there are context-dependent overrides).
-            var producingTargetSettings: Settings? = nil
-            if let configuredTarget = self.context.configuredTarget, let producingTarget = context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: configuredTarget)?.target.target {
-                let parameters = configuredTarget.parameters
-                let settings = self.context.settingsForProductReferenceTarget(producingTarget, parameters: parameters)
-                producingTargetSettings = settings
+            var producingTargetSettings: Settings?
+            if fileType.conformsTo(identifier: "compiled.object-library") {
+                // Only the sources phase can produce an SSAF sidecar.
+                producingTargetSettings = (library?.resolver.producer.target as? StandardTarget)?.sourcesBuildPhase == nil ? nil : library?.resolver.settings
+            } else if let configuredTarget = resolver.configuredTarget, let producingTarget = context.globalProductPlan.planRequest.buildGraph.producingTarget(for: buildFile.buildableItem, in: configuredTarget)?.target.target {
+                producingTargetSettings = resolver.settingsForProductReferenceTarget(producingTarget, parameters: configuredTarget.parameters)
             }
 
             // For each target product reference, find the corresponding target and if:
@@ -468,14 +490,14 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             var isKnownToUseSwift = false
             var swiftModulePaths: [String: Path] = [:]
             var swiftModuleAdditionalLinkerArgResponseFilePaths: [String: Path] = [:]
-            switch buildFile.buildableItem {
+            switch libraryItem {
             case .reference:
                 break
             case .targetProduct(guid: let guid):
                 if let referenceTarget = self.context.workspaceContext.workspace.dynamicTarget(for: guid, dynamicallyBuildingTargets: context.globalProductPlan.dynamicallyBuildingTargets) {
-                    let parameters = self.context.configuredTarget?.parameters ?? BuildParameters(configuration: nil)
-                    let settings = self.context.settingsForProductReferenceTarget(referenceTarget, parameters: parameters)
-                    if referenceTarget.usesSwift(context: self.context, settings: settings) {
+                    let parameters = resolver.configuredTarget?.parameters ?? BuildParameters(configuration: nil)
+                    let settings = resolver.settingsForProductReferenceTarget(referenceTarget, parameters: parameters)
+                    if referenceTarget.usesSwift(context: context, objectLibrary: library) {
                         isKnownToUseSwift = true
                         // TODO: Possibly this algorithm should move to looking at TARGET_TRIPLES rather than ARCHS, but there is likely some work to do there as initial exploration indicated that the Settings object for the referenceTarget ended up with a surprising set of triples (for the same set of architectures). But this likely won't be necessary until there are clients using triples (rather than component inputs) which go through this code path.
                         var architectures = scope.evaluate(BuiltinMacros.ARCHS)
@@ -488,7 +510,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                             processedArchitectures.insert(originalArch)
                             let scope: MacroEvaluationScope
                             do {
-                                scope = try settings.globalScope.subscope(bindingTripleForArch: originalArch)
+                                scope = try (objectLibraryScope ?? settings.globalScope).subscope(bindingTripleForArch: originalArch)
                             } catch {
                                 let project = context.workspaceContext.workspace.project(for: referenceTarget)
                                 context.error("Internal error: \(error) creating triple for arch '\(originalArch)' for referenced target '\(referenceTarget.name)' in project '\(project.name)' in SourcesTaskProducer.computeLibraries().")
@@ -593,18 +615,20 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             // dependency would have produced, if any.
             func ssafDependencySidecarPath() -> Path? {
                 guard consumerInvokesSSAF, let producingTargetSettings else { return nil }
-                guard producingTargetSettings.globalScope.evaluate(BuiltinMacros.INVOKE_SSAF) else { return nil }
+                let producerScope = objectLibraryScope ?? producingTargetSettings.globalScope
+                guard producerScope.evaluate(BuiltinMacros.INVOKE_SSAF) else { return nil }
                 let producerBaseArchs: [String] = producingTargetSettings.globalScope.evaluate(BuiltinMacros.ARCHS_BASE)
                 if producerBaseArchs.count > 1 {
-                    let rawSetting = producingTargetSettings.globalScope.evaluateAsString(BuiltinMacros.SSAF_MULTI_ARCH_CREATE)
-                    let producerMultiArchCreate = rawSetting.isEmpty ? true : producingTargetSettings.globalScope.evaluate(BuiltinMacros.SSAF_MULTI_ARCH_CREATE)
+                    let rawSetting = producerScope.evaluateAsString(BuiltinMacros.SSAF_MULTI_ARCH_CREATE)
+                    let producerMultiArchCreate = rawSetting.isEmpty ? true : producerScope.evaluate(BuiltinMacros.SSAF_MULTI_ARCH_CREATE)
                     guard producerMultiArchCreate else { return nil }
                 }
                 // Derive the path from the producer's EXECUTABLE_PATH, matching where the producer writes the bundle; the
                 // build file's reference path can differ in name (e.g. on Windows, where there's no "lib" prefix and the extension is ".lib").
-                let producerScope = producingTargetSettings.globalScope
-                let producerBinaryPath = producerScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
-                return Path(producerBinaryPath.str + ".ssaf-staticlib.json")
+                let producerBinaryPath = producingTargetSettings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
+                let summary = Path(producerBinaryPath.str + ".ssaf-staticlib.json")
+                if let library, let outputs = context.globalProductPlan.plannedProductOutputs[library.resolver.producer], !outputs.contains(summary) { return nil }
+                return summary
             }
 
             if fileType.conformsTo(context.lookupFileType(identifier: "archive.ar")!) {
@@ -728,12 +752,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
             } else if fileType.conformsTo(context.lookupFileType(identifier: "wrapper.xcframework")!) {
                 // The XCFramework needs to be inspected here to determine what type of linkage is actually going to be done. This is more work than I'd like to do here, but there isn't really an alternative.
 
-                guard let xcframeworkPath = (try? context.resolveBuildFileReference(buildFile))?.absolutePath else {
-                    // Even if a suitable library cannot be found for the build flavor being asked for, the actual reference to the xcframework should always be found. This is an internal model error if this occurs.
-                    assertionFailure("unable to get the xcframeworkPath")
-                    continue
-                }
-
+                let xcframeworkPath = absolutePath
                 guard let xcframework = try? context.globalProductPlan.planRequest.buildRequestContext.getCachedXCFramework(at: xcframeworkPath) else {
                     // Let the XCFrameworkTaskProducer log an errors here as this should only occur when an XCFramework is referenced on disk but is not actually present.
                     continue
@@ -822,11 +841,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         continue
                     case .staticLibrary:
                         var foundMatch = false
-                        let currentTripleString = scope.evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE)
                         for variant in artifact.variants {
-                            if variant.supportedTriples == nil || variant.supportedTriples?.contains(where: {
-                                compareUnversionedTripleStrings($0, currentTripleString)
-                            }) == true {
+                            if variant.matches(scope) {
                                 foundMatch = true
                                 librarySpecifiers.append(LinkerSpec.LibrarySpecifier(
                                     kind: .static,
@@ -847,7 +863,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
                 continue
             } else if fileType.conformsTo(identifier: "compiled.object-library") {
-                librarySpecifiers.append(LinkerSpec.LibrarySpecifier(
+                let specifier = LinkerSpec.LibrarySpecifier(
                     kind: .objectLibrary,
                     path: absolutePath,
                     mode: .normal,
@@ -855,9 +871,19 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     isKnownToUseSwift: isKnownToUseSwift,
                     swiftModulePaths: swiftModulePaths,
                     swiftModuleAdditionalLinkerArgResponseFilePaths: swiftModuleAdditionalLinkerArgResponseFilePaths,
-                    explicitDependencies: [absolutePath],
-                ))
-                if let sidecar = ssafDependencySidecarPath() {
+                    explicitDependencies: library?.inputs ?? [absolutePath],
+                )
+                let index = objectLibraryIndices[absolutePath] ?? objectLibraryAliases.compactMap { objectLibraryIndices[$0] }.first ?? librarySpecifiers.count
+                if index == librarySpecifiers.count {
+                    librarySpecifiers.append(specifier)
+                } else {
+                    librarySpecifiers[index] = specifier
+                }
+                objectLibraryIndices[absolutePath] = index
+                for alias in objectLibraryAliases {
+                    objectLibraryIndices[alias] = index
+                }
+                if let sidecar = ssafDependencySidecarPath(), !ssafDependencyInputs.contains(sidecar) {
                     ssafDependencyInputs.append(sidecar)
                 }
             } else {
@@ -1204,11 +1230,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     }
                 }
 
-                // Insert the object files present in the framework build phase to the linker inputs.
-                let staticallyLinkedItemsInFrameworkPhase = librariesToLink.filter{ [.object, .static, .objectLibrary].contains($0.kind) }
-                // Only add the object files as explicit input nodes here because libraries found via search paths will be tracked using dependency info files.
-                let objectsInFrameworksPhase = librariesToLink.filter{ $0.kind == .object }
-                linkerInputNodes.append(contentsOf: objectsInFrameworksPhase.map{ $0.path }.map(context.createNode))
+                // Only individual objects go on the file list. Each linker handles object library response files.
+                let objectsInFrameworksPhase = librariesToLink.filter { $0.kind == .object || $0.kind == .objectLibrary }
+                linkerInputNodes.append(contentsOf: objectsInFrameworksPhase.filter { $0.kind == .object }.map { context.createNode($0.path) })
 
                 if !SWBFeatureFlag.enableLinkerInputsFromLibrarySpecifiers.value {
                     // If this flag isn't enabled we still want the dylib to be a dependency for this task.
@@ -1222,26 +1246,28 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 let additionalLinkerOrderingInputs = librariesToLink.flatMap { $0.explicitDependencies.map(context.createNode) }
 
                 // If there is at least one object file that was built using Swift, ensure the Swift tool is present in the used tools to allow linker spec to add swift specific linker arguments.
-                if librariesToLink.filter({ $0.kind == .object || $0.kind == .objectLibrary }).contains(where: { $0.isKnownToUseSwift }), !usedTools.keys.contains(context.swiftCompilerSpec) {
+                if objectsInFrameworksPhase.contains(where: { $0.isKnownToUseSwift }), !usedTools.keys.contains(context.swiftCompilerSpec) {
                     usedTools[context.swiftCompilerSpec] = [context.lookupFileType(identifier: "compiled.mach-o.objfile")!]
                 }
 
                 // Decide if a link task should be constructed. This is unfortunately very complicated.
+                let hasObjectInputs = !linkerInputNodes.isEmpty || !objectsInFrameworksPhase.isEmpty
                 let createLinkerTask: Bool
                 // First check if we are merging libraries because the binary needs to either reexport or merge its mergeable libraries. If so, we may need to link even in the installAPI action.
                 if scope.evaluate(BuiltinMacros.MERGE_LINKED_LIBRARIES) {
                     if components.contains("build") {
                         createLinkerTask = true
                     } else {
-                        // This checks only `linkerInputNodes` and ignores `staticallyLinkedItemsInFrameworkPhase` largely for historical compatibility.
                         createLinkerTask = !linkerInputNodes.isEmpty
                     }
                 // Otherwise, we should not link in installAPI.
                 } else if isForAPI {
                     createLinkerTask = false
                 // If we're not merging libraries and this isn't installAPI, link if we have inputs.
-                } else if !linkerInputNodes.isEmpty || !staticallyLinkedItemsInFrameworkPhase.isEmpty {
-                    if linkerInputNodes.isEmpty && objectsInFrameworksPhase.isEmpty && context.project?.isPackage != true {
+                } else if linkerSpec is ObjectLibraryAssemblerSpec {
+                    createLinkerTask = !linkerInputNodes.isEmpty
+                } else if hasObjectInputs || librariesToLink.contains(where: { $0.kind == .static }) {
+                    if !hasObjectInputs && context.project?.isPackage != true {
                         // Compatibility hack for existing Xcode projects
                         context.warning("Target '\(context.configuredTarget?.target.name ?? "<unknown>")' contains a non-empty linked libraries phase, but it contains no object files, and no sources are being compiled. For compatibility, no binary will be produced. Remove unused entries in the linked libraries phase to suppress this warning.")
                         createLinkerTask = false
@@ -2179,7 +2205,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
         }
 
         let moduleName = scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME)
-        let filePath = scope.evaluate(BuiltinMacros.DERIVED_SOURCES_DIR).join("test_anchor.swift")
+        let filePath = scope.testAnchorPath
         let content = "public func __test_anchor_\(moduleName)() {}"
 
         var tasks = [any PlannedTask]()
@@ -2515,8 +2541,21 @@ package func isAssetCatalog(scope: MacroEvaluationScope, fileType: FileTypeSpec,
 // FIXME: There is similar code in `ProductPlan` and `SwiftStandardLibrariesTaskProducer`, this should eventually live in a central place.
 private extension Target {
     /// Check whether at least one source code file is written in Swift.
-    func usesSwift(context: TaskProducerContext, settings: Settings) -> Bool {
-        return (self as? StandardTarget)?.sourcesBuildPhase?.buildFiles.compactMap { try? context.resolveBuildFileReference($0).fileType }.filter { $0.conformsTo(context.getSpec("sourcecode.swift") as! FileTypeSpec) }.count ?? 0 > 0
+    func usesSwift(context: TaskProducerContext, objectLibrary: ObjectLibraryProduct?) -> Bool {
+        guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
+        if let objectLibrary {
+            let scope = objectLibrary.scope
+            let module = scope.evaluate(BuiltinMacros.PER_SLICE_MODULE_FILE_DIR).join(scope.evaluate(BuiltinMacros.SWIFT_MODULE_NAME) + ".swiftmodule")
+            if let outputs = context.globalProductPlan.plannedProductOutputs[objectLibrary.resolver.producer] {
+                if outputs.contains(module) { return true }
+            } else if objectLibrary.resolver.configuredTarget == nil && objectLibrary.supplied {
+                context.access(path: module)
+                if context.fs.exists(module) { return true }
+            }
+            guard let swift = context.lookupFileType(identifier: "sourcecode.swift") else { return false }
+            return scope.generatesTestSources(BuildFilesProcessingContext(scope), globalScope: objectLibrary.resolver.settings.globalScope) || phase.containsFiles(ofType: swift, context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
+        }
+        return phase.buildFiles.compactMap { try? context.resolveBuildFileReference($0).fileType }.filter { $0.conformsTo(context.getSpec("sourcecode.swift") as! FileTypeSpec) }.count > 0
     }
 
     /// Check whether a target has at least one asset catalog.

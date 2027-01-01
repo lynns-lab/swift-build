@@ -13,6 +13,7 @@
 import Testing
 
 import SWBCore
+import struct SWBProtocol.PlatformFilter
 import SWBTaskConstruction
 import SWBTestSupport
 import SWBUtil
@@ -194,6 +195,189 @@ fileprivate struct ObjectLibraryTaskConstructionTests: CoreBasedTests {
             results.checkTask(.matchRuleType("Ld")) { task in
                 task.checkCommandLineMatches([.and(.suffix("args.resp"), .prefix("@"))])
             }
+        }
+    }
+
+    @Test(.requireSDKs(.macOS), arguments: [DependencyScope.workspace, .buildRequest])
+    func nestedObjectLibraryInputs(dependencyScope: DependencyScope) async throws {
+        let settings = try await [
+            "PRODUCT_NAME": "$(TARGET_NAME)",
+            "CODE_SIGNING_ALLOWED": "NO",
+            "BUILD_VARIANTS": "normal debug",
+            "ENABLE_VARIANT_AWARE_STATIC_LINKING": "YES",
+            "SWIFT_VERSION": swiftVersion,
+            "SWIFT_EXEC": swiftCompilerPath.str,
+            "SWIFT_ENABLE_EXPLICIT_MODULES": "NO",
+            "GCC_GENERATE_DEBUGGING_SYMBOLS": "YES",
+            "INVOKE_SSAF": "YES",
+            "EXTRACT_SUMMARIES": "CallGraph",
+            "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "test_anchor.swift",
+        ]
+        let configuration = TestBuildConfiguration("Debug", buildSettings: settings)
+        let project = TestProject("App", groupTree: TestGroup("Sources", children: [
+            TestFile("main.c"), TestFile("libSupport.a"), TestFile("input.h"),
+            TestFile("Inner.objlib", path: "/tmp/Test/Package/build/Development/Inner.objlib", fileType: "compiled.object-library", sourceTree: .absolute),
+        ]), buildConfigurations: [TestBuildConfiguration("Development", buildSettings: settings)], targets: [
+            TestStandardTarget("Tool", type: .commandLineTool, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "$(inherited) Vendor.objlib"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase(["main.c"]),
+                TestFrameworksBuildPhase([TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Development/Outer.objlib", fileTypeIdentifier: "compiled.object-library")), "libSupport.a", TestBuildFile(.file("Inner.objlib")), TestBuildFile(.target("Support"))]),
+            ], dependencies: ["Outer", "Support"]),
+            TestStandardTarget("Merged", type: .dynamicLibrary, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["MERGE_LINKED_LIBRARIES": "YES", "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "main.c"]),
+            ], buildPhases: [TestSourcesBuildPhase(["main.c"])]),
+            TestStandardTarget("NoSourcesPhase", type: .dynamicLibrary, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["MERGE_LINKED_LIBRARIES": "YES"]),
+            ]),
+            TestStandardTarget("Selective", type: .commandLineTool, buildConfigurations: [
+                TestBuildConfiguration("Development", buildSettings: ["DEPLOYMENT_LOCATION": "YES", "EXECUTABLE_NAME[arch=arm64]": "ArchOnlyName"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase(["input.h"]), TestFrameworksBuildPhase([TestBuildFile(.target("Filtered"))]),
+            ], buildRules: [
+                TestBuildRule(filePattern: "*.h", script: "true", outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/input.stamp"]),
+            ], dependencies: ["Filtered"]),
+        ])
+        let package = TestPackageProject("Package", groupTree: TestGroup("Sources", children: [
+            TestFile("outer.c"), TestFile("inner.swift"), TestFile("inner.c"), TestFile("only.h"),
+            TestFile("Copied.objlib", fileType: "compiled.object-library", sourceTree: .buildSetting("PROJECT_DIR")),
+            TestFile("Prebuilt.objlib", fileType: "compiled.object-library", sourceTree: .buildSetting("PROJECT_DIR")),
+        ]), buildConfigurations: [configuration], targets: [
+            TestStandardTarget("Outer", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["BUILD_VARIANTS": "normal", "EXECUTABLE_NAME[variant=debug]": "Missing.objlib"]),
+            ], buildPhases: [
+                TestSourcesBuildPhase(["outer.c"]),
+                TestFrameworksBuildPhase([
+                    TestBuildFile(.target("Inner")), "Prebuilt.objlib",
+                    TestBuildFile(.target("Relay")), TestBuildFile(.target("Prelinked")),
+                    TestBuildFile(.target("Named")), TestBuildFile(.target("Generated")), TestBuildFile(.target("Scripted")), TestBuildFile(.target("Custom")), TestBuildFile(.target("Copied")),
+                    TestBuildFile(.namedReference(name: "/tmp/Test/Package/build/Development/Headers.objlib", fileTypeIdentifier: "compiled.object-library")),
+                ]),
+            ], dependencies: ["Inner", TestTargetDependency("Headers", buildConfigurationFilters: [.init(buildConfiguration: "Debug")]), "Relay", "Prelinked", "Named", "Generated", "Scripted", "Custom", "Copied"]),
+            TestStandardTarget("Scripted", type: .objectLibrary, buildPhases: [
+                TestShellScriptBuildPhase(name: "Install Objects", originalObjectID: "InstallObjects", contents: "cp -R Prebuilt.objlib \"$TARGET_BUILD_DIR/Scripted.objlib\"", outputFileLists: ["$(PROJECT_DIR)/Outputs.xcfilelist"]),
+            ]),
+            TestStandardTarget("Custom", type: .objectLibrary, customTasks: [
+                TestCustomTask(commandLine: ["cp", "-R", "Prebuilt.objlib", "$(TARGET_BUILD_DIR)/Custom_debug.objlib"], environment: [:], workingDirectory: "$(PROJECT_DIR)", executionDescription: "Install debug objects", inputs: [], outputs: ["$(TARGET_BUILD_DIR)/Custom_debug.objlib"], enableSandboxing: false, preparesForIndexing: false),
+            ]),
+            TestStandardTarget("Copied", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO", "DEPLOYMENT_LOCATION": "YES", "DONT_CREATE_BUILT_PRODUCTS_DIR_SYMLINKS": "YES"]),
+            ], buildPhases: [TestSourcesBuildPhase([]), TestCopyFilesBuildPhase([TestBuildFile(.file("Copied.objlib"))], destinationSubfolder: .builtProductsDir, onlyForDeployment: false)]),
+            TestStandardTarget("Named", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO"]),
+            ], buildPhases: [TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.namedReference(name: "/tmp/Test/input.o", fileTypeIdentifier: "compiled.mach-o.objfile"))])]),
+            TestStandardTarget("Generated", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["GENERATE_TEST_ANCHOR": "YES", "INVOKE_SSAF": "NO"]),
+            ], buildPhases: [TestSourcesBuildPhase([])]),
+            TestStandardTarget("Prelinked", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["GENERATE_TEST_ANCHOR[variant=debug]": "YES", "EXCLUDED_SOURCE_FILE_NAMES[variant=debug]": "", "GENERATE_PRELINK_OBJECT_FILE": "YES", "PRELINK_LIBS": "-lSupport", "PRELINK_TOOL": "/usr/bin/ld", "INVOKE_SSAF": "NO"]),
+            ], buildPhases: [TestSourcesBuildPhase([])]),
+            TestStandardTarget("Relay", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["INVOKE_SSAF": "NO", "BUILD_VARIANTS": "normal"]),
+            ], buildPhases: [TestSourcesBuildPhase([]), TestFrameworksBuildPhase([TestBuildFile(.target("Filtered"))])], dependencies: ["Filtered"]),
+            TestStandardTarget("Filtered", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: ["EXCLUDED_SOURCE_FILE_NAMES[variant=normal]": "outer.c test_anchor.swift", "GENERATE_TEST_ANCHOR": "YES", "INVOKE_SSAF": "NO"]),
+            ], buildPhases: [TestSourcesBuildPhase([TestBuildFile(.file("outer.c"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")])])], buildRules: [
+                TestBuildRule(filePattern: "*.h", script: "true", outputs: ["$(DERIVED_FILES_DIR)/Generated.h"]),
+            ]),
+            TestStandardTarget("Headers", type: .objectLibrary, buildPhases: [TestSourcesBuildPhase(["only.h"])], buildRules: [
+                TestBuildRule(filePattern: "*.other", script: "true", outputs: ["$(DERIVED_FILES_DIR)/source.c"]),
+                TestBuildRule(filePattern: "*.h", script: "true", outputs: ["$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/$(INPUT_FILE_NAME)"], outputFileLists: ["$(PROJECT_DIR)/Headers.xcfilelist"]),
+            ]),
+            TestStandardTarget("Inner", type: .objectLibrary, buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: [
+                    "EXCLUDED_SOURCE_FILE_NAMES[variant=normal]": "inner.swift",
+                    "INVOKE_SSAF[variant=normal]": "NO",
+                ]),
+            ], buildPhases: [TestSourcesBuildPhase(["inner.swift", "inner.c"])]),
+        ])
+        let support = TestPackageProject("Dependencies", groupTree: TestGroup("Sources", children: []), buildConfigurations: [configuration], targets: [
+            TestPackageProductTarget("Support", frameworksBuildPhase: TestFrameworksBuildPhase([
+                TestBuildFile(.target("Vendor"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")]),
+            ])),
+            TestPackageProductTarget("Vendor", frameworksBuildPhase: TestFrameworksBuildPhase([
+                TestBuildFile(.namedReference(name: "Vendor.objlib", fileTypeIdentifier: "compiled.object-library"), buildConfigurationFilters: [.init(buildConfiguration: "Debug")]),
+                TestBuildFile(.namedReference(name: "Linux.objlib", fileTypeIdentifier: "compiled.object-library"), platformFilters: [.init(platform: "linux")]),
+            ])),
+        ])
+        let tester = try await TaskConstructionTester(getCore(), TestWorkspace("Test", projects: [project, package, support]))
+        let parameters = BuildParameters(configuration: "Development")
+        let targets = try ["Tool", "Selective", "Merged", "NoSourcesPhase"].map { name in
+            BuildRequest.BuildTargetInfo(parameters: parameters, target: try #require(tester.workspace.target(named: name)))
+        }
+        let request = BuildRequest(parameters: parameters, buildTargets: targets, dependencyScope: dependencyScope, continueBuildingAfterErrors: false, useParallelTargets: true, useImplicitDependencies: true, useDryRun: false)
+        let fs = PseudoFS()
+        try fs.createDirectory(Path("/tmp/Test/Dependencies/Vendor.objlib"), recursive: true)
+        try fs.write(Path("/tmp/Test/input.o"), contents: "")
+        try fs.createDirectory(Path("/tmp/Test/Package/Copied.objlib"), recursive: true)
+        try fs.write(Path("/tmp/Test/Package/Headers.xcfilelist"), contents: "$(DERIVED_FILES_DIR)/$(CURRENT_VARIANT)/Generated.h")
+        try fs.write(Path("/tmp/Test/Package/Outputs.xcfilelist"), contents: "$(TARGET_BUILD_DIR)/Scripted.objlib/args.resp\n$(TARGET_BUILD_DIR)/Scripted.objlib/input.o")
+        if dependencyScope == .buildRequest {
+            let products = Path("/tmp/Test/Package/build/Development")
+            for name in ["Outer.objlib", "Inner.objlib", "Inner_debug.objlib", "Filtered_debug.objlib", "Prelinked.objlib", "Prelinked_debug.objlib", "Named.objlib", "Named_debug.objlib", "Generated.objlib", "Scripted.objlib", "Copied.objlib", "Custom_debug.objlib"] {
+                try fs.createDirectory(products.join(name), recursive: true)
+            }
+            for name in ["Scripted.objlib", "Custom_debug.objlib", "Copied.objlib"] {
+                try fs.write(products.join(name + "/args.resp"), contents: "input.o")
+            }
+            try fs.createDirectory(products.join("Headers.objlib"), recursive: true)
+            try fs.createDirectory(products.join("Filtered.objlib"), recursive: true)
+            for name in ["Outer.objlib", "Inner_debug.objlib"] {
+                try fs.write(products.join(name + ".ssaf-staticlib.json"), contents: "{}")
+            }
+        }
+        await tester.checkBuild(runDestination: .macOS, buildRequest: request, fs: fs) { results in
+            results.checkWarning(.contains("static-library dependency 'Outer' does not build that variant"))
+            results.checkNoDiagnostics()
+            results.checkNoTask(.matchTargetName("NoSourcesPhase"), .matchRuleType("RegisterExecutionPolicyException"))
+            results.checkTaskExists(.matchTargetName("Merged"), .matchRuleType("Ld"), .matchRuleItem("debug"))
+            results.checkTaskExists(.matchTargetName("Merged"), .matchRuleType("RegisterExecutionPolicyException"), .matchRuleItemBasename("Merged_debug.dylib"))
+            results.checkNoTask(.matchTargetName("Selective"), .matchRuleType("SymLink"), .matchRuleItemBasename("Selective"))
+            results.checkTaskExists(.matchTargetName("Selective"), .matchRuleType("SymLink"), .matchRuleItemBasename("Selective_debug"))
+            results.checkNoTask(.matchTargetName("Selective"), .matchRuleType("Ld"), .matchRuleItem("normal"))
+            results.checkTaskExists(.matchTargetName("Selective"), .matchRuleType("Ld"), .matchRuleItem("debug"))
+            results.checkNoTask(.matchTargetName("Selective"), .matchRuleType("RegisterExecutionPolicyException"), .matchRuleItemBasename("Selective"))
+            for variant in ["normal", "debug"] {
+                let suffix = variant == "normal" ? "" : "_debug"
+                results.checkTask(.matchTargetName("Tool"), .matchRuleType("Ld"), .matchRuleItem(variant)) { task in
+                    let arguments = Array(task.commandLineAsStrings)
+                    var expected = ["Outer.objlib", "Inner\(suffix).objlib", "Prebuilt.objlib"]
+                    if variant == "debug" {
+                        expected.append("Filtered_debug.objlib")
+                    }
+                    expected += ["Prelinked\(suffix).objlib", "Named\(suffix).objlib"]
+                    if variant == "normal" {
+                        expected += ["Generated.objlib", "Scripted.objlib", "Copied.objlib", "Vendor.objlib"]
+                    } else {
+                        expected.append("Custom_debug.objlib")
+                    }
+                    #expect(!arguments.contains { $0.hasSuffix("/Filtered.swiftmodule") })
+                    #expect(!arguments.contains { $0.hasSuffix("/Prelinked.swiftmodule") })
+                    let libraries = arguments.filter { $0.hasSuffix(".objlib/args.resp") }.map { Path($0).dirname.basename }
+                    #expect(libraries == expected)
+                    if variant == "normal" {
+                        #expect(task.inputs.contains { $0.path.str.hasSuffix("/Scripted.objlib/args.resp") })
+                        if dependencyScope == .buildRequest {
+                            #expect(task.inputs.contains { $0.path.basename == "Scripted.objlib" })
+                        } else {
+                            #expect(task.inputs.contains { $0.path.str.hasSuffix("/Scripted.objlib/input.o") })
+                        }
+                    }
+                    #expect(arguments.contains("@/tmp/Test/Package/Prebuilt.objlib/args.resp"))
+                    #expect(arguments.contains("@/tmp/Test/Dependencies/Vendor.objlib/args.resp") == (variant == "normal"))
+                    task.checkCommandLineMatches([.anySequence, .suffix("/Inner\(suffix).objlib/args.resp"), .anySequence, "-lSupport", .anySequence])
+                    let modules = arguments.filter { $0.hasSuffix("/Inner.swiftmodule") }
+                    if variant == "debug" {
+                        #expect(modules.contains { $0.contains("/Objects-debug/") })
+                    } else {
+                        #expect(modules.isEmpty)
+                    }
+                }
+            }
+            let summaries = results.getTasks(.matchTargetName("Tool"), .matchRuleType("LinkEntity"))
+            #expect(!summaries.contains { $0.inputs.contains { $0.path.basename == "Scripted.objlib.ssaf-staticlib.json" } })
+            #expect(!summaries.contains { $0.inputs.contains { $0.path.basename == "Inner.objlib.ssaf-staticlib.json" } })
+            #expect(summaries.contains { $0.inputs.contains { $0.path.basename == "Inner_debug.objlib.ssaf-staticlib.json" } })
         }
     }
 

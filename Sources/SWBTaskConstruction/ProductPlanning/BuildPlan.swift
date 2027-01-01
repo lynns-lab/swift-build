@@ -12,6 +12,7 @@
 
 package import SWBUtil
 package import SWBCore
+import SWBMacro
 import Synchronization
 
 /// Information describing a complete build plan request.
@@ -169,7 +170,9 @@ package final class BuildPlan: StaleFileRemovalContext {
                 }
             }
 
-            await producersToEvaluate.parallelForEach(group: &group, maximumParallelism: 100) { productPlanResultContext, producer in
+            typealias Entry = (resultContext: ProductPlanResultContext, producer: any TaskProducer)
+            @Sendable func generate(_ entry: Entry) async {
+                let (productPlanResultContext, producer) = entry
                 progressContinuation.yield(())
                 if delegate.cancelled { return }
 
@@ -182,6 +185,49 @@ package final class BuildPlan: StaleFileRemovalContext {
                     productPlanResultContext.addPlannedTasks(tasks)
                 }
             }
+
+            // A sources phase alone cannot predict what to link or sign when
+            // rules generate sources, scripts supply variants or a package links
+            // only dependencies. Publish their outputs before postprocessing.
+            var libraries: [ProductPlanResultContext] = []
+            var productTargets: [ProductPlanResultContext] = []
+            for result in productPlanResultContexts {
+                guard let target = result.productPlan.forTarget?.target as? StandardTarget else { continue }
+                let context = result.productPlan.taskProducerContext
+                let scope = context.settings.globalScope
+                // installAPI needs to know which binaries a regular build would produce.
+                guard scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("build") else { continue }
+                if scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" {
+                    libraries.append(result)
+                    continue
+                }
+                let packageWithoutSources = context.settings.project?.isPackage == true && target.sourcesBuildPhase?.buildFiles.isEmpty == true
+                let suppliedVariants = scope.evaluate(BuiltinMacros.BUILD_VARIANTS).count > 1 && (!target.customTasks.isEmpty || target.buildPhases.contains { $0 is ShellScriptBuildPhase || $0 is CopyFilesBuildPhase })
+                let headerRules = !target.buildRules.isEmpty && target.sourcesBuildPhase?.buildFiles.contains(where: { file in
+                    (try? context.resolveBuildFileReference(file).fileType.conformsToAny(context.specRegistry.headerFileTypes)) == true
+                }) == true
+                if packageWithoutSources || suppliedVariants || headerRules {
+                    productTargets.append(result)
+                }
+            }
+            var remaining = producersToEvaluate
+            for batch in [libraries, productTargets] where !batch.isEmpty {
+                let ids = Set(batch.map(ObjectIdentifier.init))
+                func producesProduct(_ entry: Entry) -> Bool {
+                    ids.contains(ObjectIdentifier(entry.resultContext)) && (entry.producer is SourcesTaskProducer || entry.producer is ShellScriptTaskProducer || entry.producer is CopyFilesTaskProducer || entry.producer is CustomTaskProducer)
+                }
+                await withTaskGroup(of: Void.self) { productGroup in
+                    await remaining.lazy.filter(producesProduct).parallelForEach(group: &productGroup, maximumParallelism: 100, generate)
+                }
+                await aggregationQueue.sync {}
+                for context in batch {
+                    if let target = context.productPlan.forTarget {
+                        globalProductPlan.plannedProductOutputs[target] = context.outputPaths
+                    }
+                }
+                remaining.removeAll(where: producesProduct)
+            }
+            await remaining.parallelForEach(group: &group, maximumParallelism: 100, generate)
 
             // Wait for task production.
             await group.waitForAll()
