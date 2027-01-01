@@ -646,7 +646,29 @@ extension PropertyListItem: Equatable {
 }
 
 private func convertToPropertyListItem(_ item: Any) -> PropertyListItem {
-    switch(item) {
+    // Strings and containers dominate project descriptions. Match them before trying numeric bridges.
+    switch item {
+    case var asString as String:
+        // It is likely that property list decoding has produced a string that
+        // is not contiguous UTF-8. While this doesn't break anything, it is a
+        // performance footgun for most clients. Eagerly convert it to a native
+        // representation to ensure they hit the String fast paths.
+        asString.makeContiguousUTF8()
+        return .plString(asString)
+
+    case let asArray as NSArray:
+        return .plArray(asArray.map { convertToPropertyListItem($0) })
+
+    case let asDict as NSDictionary:
+        var result = Dictionary<String, PropertyListItem>(minimumCapacity: asDict.count)
+        for (key,value) in asDict {
+            var key = (key as! String)
+            key.makeContiguousUTF8()
+            let valueItem = convertToPropertyListItem(value)
+            result[key] = valueItem
+        }
+        return .plDict(result)
+
 #if canImport(Darwin)
     case let asBool as CFBoolean where CFGetTypeID(asBool) == CFBooleanGetTypeID():
         return .plBool(CFBooleanGetValue(asBool))
@@ -666,32 +688,11 @@ private func convertToPropertyListItem(_ item: Any) -> PropertyListItem {
         // Expected these to fall into the NSNumber/CFNumber case (except on non-Darwin), but leaving this here in case that implicit conversion changes unexpectedly.
         return .plDouble(asDouble)
 
-    case var asString as String:
-        // It is likely that property list decoding has produced a string that
-        // is not contiguous UTF-8. While this doesn't break anything, it is a
-        // performance footgun for most clients. Eagerly convert it to a native
-        // representation to ensure they hit the String fast paths.
-        asString.makeContiguousUTF8()
-        return .plString(asString)
-
     case let asData as Data:
         return .plData([UInt8](asData))
 
     case let asDate as Date:
         return .plDate(asDate)
-
-    case let asArray as NSArray:
-        return .plArray(asArray.map { convertToPropertyListItem($0) })
-
-    case let asDict as NSDictionary:
-        var result = Dictionary<String, PropertyListItem>(minimumCapacity: asDict.count)
-        for (key,value) in asDict {
-            var key = (key as! String)
-            key.makeContiguousUTF8()
-            let valueItem = convertToPropertyListItem(value)
-            result[key] = valueItem
-        }
-        return .plDict(result)
 
 #if canImport(Darwin)
     case let asCFType as CFTypeRef:
