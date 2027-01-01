@@ -28,6 +28,64 @@ public protocol IbtoolCompilerSupport {
 }
 
 extension IbtoolCompilerSupport {
+    // Custom flags can embed relative paths in otherwise opaque arguments.
+    func workingDirectorySignature(_ cbc: CommandBuildContext, otherFlags: StringListMacroDeclaration) -> String {
+        if let args = cbc.inputs.first?.additionalArgs, !cbc.scope.evaluate(args).isEmpty {
+            return cbc.producer.defaultWorkingDirectory.str
+        }
+        return cbc.scope.evaluate(otherFlags).isEmpty ? "" : cbc.producer.defaultWorkingDirectory.str
+    }
+
+    /// Declare inputs from build settings and per-file flags before choosing a caching action.
+    func declareFileArguments(_ task: inout PlannedTaskBuilder, _ delegate: any TaskGenerationDelegate) {
+        var index = 1
+        while index < task.commandLine.count {
+            let argument = task.commandLine[index].asString
+            index += 1
+            guard argument.hasPrefix("--") else { continue }
+            let option = argument.prefix { $0 != "=" }
+            let prefixFields: Int
+            switch option {
+            case "--import-strings-file", "--previous-file", "--incremental-file", "--import-xliff", "--import", "--bundle", "--asset-pack-output-specifications":
+                prefixFields = 0
+            case "--companion-strings-file":
+                prefixFields = 1
+            case "--sticker-pack-strings-file":
+                prefixFields = 2
+            default:
+                continue
+            }
+
+            // Normalize --option=value so the sandbox can remap the operand independently.
+            if option.endIndex != argument.endIndex {
+                let value = argument[argument.index(after: option.endIndex)...]
+                guard !value.isEmpty else { continue }
+                task.commandLine[index - 1] = .literal(ByteString(encodingAsUTF8: String(option)))
+                task.commandLine.insert(.literal(ByteString(encodingAsUTF8: String(value))), at: index)
+            }
+            guard index < task.commandLine.count else { break }
+            let operand = task.commandLine[index].asString
+            index += 1
+            let parts = operand.split(separator: ":", maxSplits: prefixFields, omittingEmptySubsequences: false)
+            guard let filename = parts.last, !filename.isEmpty else { continue }
+            let path = task.workingDirectory.join(filename)
+
+            // A script may redirect Current in Current/../File during the build. Wait for declared
+            // producers of the directory and file without requiring a file at the lexical path.
+            if Path(filename).hasEmbeddedParentReference {
+                task.runtimeInputPaths.append(option == "--bundle" ? path.withTrailingSlash : path)
+                task.alwaysExecuteTask = true
+                continue
+            }
+
+            let inputPath = path.normalize()
+            if !task.inputs.contains(where: { $0.path == inputPath }) {
+                task.inputs.append(option == "--bundle" ? delegate.createDirectoryTreeNode(inputPath) : delegate.createNode(inputPath))
+            }
+            task.commandLine[index - 1] = .path(Path(operand[..<filename.startIndex] + path.str))
+        }
+    }
+
     public func targetDeviceArguments(_ cbc: CommandBuildContext, _ delegate: any TaskGenerationDelegate) -> [String] {
         var targetDeviceArguments = [String]()
         let resourcesTargetedDeviceFamily = cbc.scope.evaluate(BuiltinMacros.RESOURCES_TARGETED_DEVICE_FAMILY)

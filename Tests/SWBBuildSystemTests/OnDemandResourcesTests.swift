@@ -420,6 +420,38 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
 
     // MARK: ODR functionality tests
 
+    @Test(.requireSDKs(.iOS))
+    func prepareAssetSymbolsForIndexing() async throws {
+        try await withTemporaryDirectory { root in
+            let app = TestStandardTarget("App", type: .application, buildPhases: [
+                TestSourcesBuildPhase(["source.m"]),
+                TestResourcesBuildPhase(["Assets.xcassets"]),
+            ])
+            let project = TestProject("Project", sourceRoot: root, groupTree: TestGroup("Sources", children: [TestFile("source.m"), TestFile("Assets.xcassets")]), buildConfigurations: [
+                TestBuildConfiguration("Debug", buildSettings: [
+                    "SDKROOT": "iphoneos",
+                    "PRODUCT_NAME": "$(TARGET_NAME)",
+                    "PRODUCT_BUNDLE_IDENTIFIER": "com.company.App",
+                    "GENERATE_INFOPLIST_FILE": "YES",
+                    "CODE_SIGNING_ALLOWED": "NO",
+                    "ENABLE_ON_DEMAND_RESOURCES": "YES",
+                    "ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS": "YES",
+                    "ENABLE_ACTOOL_TASK_CACHING": "YES",
+                ]),
+            ], targets: [app])
+            let tester = try await BuildOperationTester(getCore(), project, simulated: false)
+            try tester.fs.write(root.join("source.m"), contents: "")
+            let catalog = TestAssetCatalog(entries: ["image": .init(bytes: ByteString([0]), assetTags: ["tag"])])
+            try await catalog.write(tester.fs, root.join("Assets.xcassets"))
+
+            try await tester.checkIndexBuild(prepareTargets: [app.guid], runDestination: .iOS) { results in
+                results.checkTaskExists(.matchRuleItemBasename("AssetPackOutputSpecifications.plist"))
+                results.checkTaskExists(.matchRuleType("GenerateAssetSymbols"))
+                results.checkNoErrors()
+            }
+        }
+    }
+
     /// Test the basic ODR functionality when building for an iOS device.
     @Test(.requireSDKs(.iOS))
     func onDemandResourcesBasics() async throws {
@@ -520,8 +552,9 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
                 "App": ProvisioningTaskInputs(identityHash: "Apple Development", identityName: "Dev Signing"),
             ]
 
+            let parameters = BuildParameters(configuration: "Debug", overrides: ["ENABLE_ACTOOL_TASK_CACHING": "YES", "CCHROOT": srcRoot.join("cchroot").str])
             let buildStartDate0 = Date()
-            try await tester.checkBuild(parameters: BuildParameters(configuration: "Debug"), runDestination: .iOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+            try await tester.checkBuild(parameters: parameters, runDestination: .iOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
                 results.checkNoDiagnostics()
 
                 // Assets copied into correct asset packs
@@ -573,6 +606,8 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
                     return task
                 }
 
+                #expect(fs.exists(assetPackFoo.path.join("Assets.car")))
+
                 // OnDemandResources.plist
 
                 try checkOnDemandResourcesPlist(results, allAssetPacks0)
@@ -580,6 +615,13 @@ fileprivate struct OnDemandResourcesTests: CoreBasedTests {
                 // AssetPackManifest.plist
 
                 try checkAssetPackManifestPlist(results, allAssetPacks0, minModDate: buildStartDate0, precedingTasks: [resourceA, resourceB, resourceC, assetCatalog])
+            }
+
+            try fs.removeDirectory(srcRoot.join("build"))
+            try await tester.checkBuild(parameters: parameters, runDestination: .iOS, signableTargets: Set(provisioningInputs.keys), signableTargetInputs: provisioningInputs) { results in
+                results.checkNoErrors()
+                results.checkTaskExists(.matchRuleType("CompileAssetCatalogVariant"))
+                #expect(fs.exists(assetPackFoo.path.join("Assets.car")))
             }
         }
     }

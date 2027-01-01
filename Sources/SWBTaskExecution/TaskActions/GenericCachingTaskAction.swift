@@ -21,8 +21,7 @@ public final class GenericCachingTaskAction: TaskAction {
         return "generic-caching"
     }
 
-    // We version this task action and include it in cache keys so that when the implementation changes, we have a mechanism to force invalidation.
-    static let version = 1
+    static let version = 2
 
     let enableCacheDebuggingRemarks: Bool
     let enableCacheHitVerification: Bool
@@ -95,16 +94,22 @@ public final class GenericCachingTaskAction: TaskAction {
             }
         }
 
+        let layout = SandboxLayout(task: task)
+
         // Ingest the inputs
         let cacheKey: CacheKey
         let keyObjectID: ToolchainDataID
         let inputIDs: [ToolchainDataID]
         var cacheHitToVerify: (id: ToolchainDataID, value: CachedValue)? = nil
         do {
-            inputIDs = try await task.inputPaths.concurrentMap(maximumParallelism: 10) {
-                try await CASFSNode.import(path: $0, fs: executionDelegate.fs, cas: cas)
+            inputIDs = try await task.inputPaths.concurrentMap(maximumParallelism: 10) { input in
+                // Each top-level input gets its own sandbox directory, outside the original link's context.
+                let fs = executionDelegate.fs
+                let path = fs.isSymlink(input) ? try fs.realpath(input) : input
+                return try await CASFSNode.import(path: path, fs: fs, cas: cas)
             }
-            cacheKey = CacheKey(commandLine: task.commandLine, environmentBindings: task.environment, workingDirectory: task.workingDirectory, version: Self.version, inputIDs: inputIDs)
+            let executableDirectory = task.commandLine.first.flatMap { Path($0.asString).isAbsolute ? nil : task.workingDirectory }
+            cacheKey = CacheKey(arguments: layout.arguments, environmentBindings: task.environment, additionalSignatureData: task.additionalSignatureData, executableDirectory: executableDirectory, version: Self.version, inputIDs: inputIDs)
             keyObjectID = try await cacheKey.store(in: cas)
             emitCacheDebuggingRemark("cache key: \(keyObjectID)")
             if executionDelegate.enableTaskCacheKeyReporting {
@@ -160,45 +165,20 @@ public final class GenericCachingTaskAction: TaskAction {
                         emitCacheDebuggingRemark("preserving sandbox directory: \(sandboxDirectory.str)")
                     }
                 }
-                var inputRemappings: [Path: Path] = [:]
                 var inputExports: [(destination: Path, id: ToolchainDataID)] = []
-                for (number, (input, inputID)) in zip(task.inputPaths, inputIDs).enumerated() {
-                    let remappedPath = sandboxDirectory.join("inputs/\(number)/").join(input.withoutTrailingSlash().basename)
+                for (relativePath, inputID) in zip(layout.inputs, inputIDs) {
+                    let remappedPath = sandboxDirectory.join(relativePath)
                     try executionDelegate.fs.createDirectory(remappedPath.dirname, recursive: true)
-                    inputRemappings[input.normalize()] = remappedPath
                     inputExports.append((remappedPath, inputID))
                 }
-                var outputRemappings: [Path: Path] = [:]
                 var postExecutionCopies: [(Path, Path)] = []
-                for (number, output) in task.outputPaths.enumerated() {
-                    let remappedPath = sandboxDirectory.join("outputs/\(number)/").join(output.withoutTrailingSlash().basename)
+                for (relativePath, output) in layout.outputs {
+                    let remappedPath = sandboxDirectory.join(relativePath)
                     try executionDelegate.fs.createDirectory(remappedPath.dirname, recursive: true)
                     postExecutionCopies.append((remappedPath, output))
-                    outputRemappings[output.normalize()] = remappedPath
                 }
-                emitCacheDebuggingRemark("original command line: \(cacheKey.commandLine)")
-                let remappedCommandLine = cacheKey.commandLine.map { arg in
-                    switch arg {
-                    case .literal(let byteString):
-                        return byteString.asString
-                    case .path(let path):
-                        if let remapping = outputRemappings[path.normalize()] {
-                            return remapping.str
-                        }
-                        if let remapping = inputRemappings[path.normalize()] {
-                            return remapping.str
-                        }
-                        return path.str
-                    case .parentPath(let path):
-                        if let remapping = outputRemappings[path.normalize()] {
-                            return remapping.dirname.str
-                        }
-                        if let remapping = inputRemappings[path.normalize()] {
-                            return remapping.dirname.str
-                        }
-                        return path.dirname.str
-                    }
-                }
+                emitCacheDebuggingRemark("original command line: \(task.commandLine)")
+                let remappedCommandLine = cacheKey.arguments.map { $0.resolve(in: sandboxDirectory) }
                 emitCacheDebuggingRemark("remapped command line: \(remappedCommandLine.joined(separator: " "))")
                 let remappedTempPath = sandboxDirectory.join("temp")
                 try executionDelegate.fs.createDirectory(remappedTempPath)
@@ -228,7 +208,7 @@ public final class GenericCachingTaskAction: TaskAction {
                 }
 
                 emitCacheDebuggingRemark("running sandboxed command")
-                try await spawn(commandLine: sandboxArgs + remappedCommandLine, environment: remappedEnvironment.bindingsDictionary, workingDirectory: cacheKey.workingDirectory, dynamicExecutionDelegate: dynamicExecutionDelegate, clientDelegate: clientDelegate, processDelegate: processDelegate)
+                try await spawn(commandLine: sandboxArgs + remappedCommandLine, environment: remappedEnvironment.bindingsDictionary, workingDirectory: task.workingDirectory, dynamicExecutionDelegate: dynamicExecutionDelegate, clientDelegate: clientDelegate, processDelegate: processDelegate)
 
                 if processDelegate.commandResult == .succeeded {
                     try await withThrowingTaskGroup(of: Void.self) { group in
@@ -360,27 +340,102 @@ public final class GenericCachingTaskAction: TaskAction {
     }
 }
 
+fileprivate struct SandboxedArgument: Serializable {
+    let literal: String
+    let relativePath: Path?
+
+    init(_ literal: String = "", relativePath: Path? = nil) {
+        self.literal = literal
+        self.relativePath = relativePath
+    }
+
+    func resolve(in sandboxDirectory: Path) -> String {
+        guard let relativePath else { return literal }
+        return literal + sandboxDirectory.join(relativePath).str
+    }
+
+    func serialize<T>(to serializer: T) where T : Serializer {
+        serializer.serializeAggregate(2) {
+            serializer.serialize(literal)
+            serializer.serialize(relativePath)
+        }
+    }
+
+    init(from deserializer: any Deserializer) throws {
+        try deserializer.beginAggregate(2)
+        literal = try deserializer.deserialize()
+        relativePath = try deserializer.deserialize()
+    }
+}
+
+fileprivate struct SandboxLayout {
+    /// Sandbox-relative locations of the task's inputs.
+    let inputs: [Path]
+    /// Sandbox-relative and actual locations of the task's outputs.
+    let outputs: [(relativePath: Path, original: Path)]
+    let arguments: [SandboxedArgument]
+
+    init(task: any ExecutableTask) {
+        var inputRemappings: [Path: Path] = [:]
+        var inputs: [Path] = []
+        for (number, input) in task.inputPaths.enumerated() {
+            let relativePath = Path("inputs/\(number)").join(input.withoutTrailingSlash().basename)
+            inputRemappings[input.normalize()] = relativePath
+            inputs.append(relativePath)
+        }
+        var outputRemappings: [Path: Path] = [:]
+        var outputs: [(relativePath: Path, original: Path)] = []
+        for (number, output) in task.outputPaths.enumerated() {
+            let relativePath = Path("outputs/\(number)").join(output.withoutTrailingSlash().basename)
+            outputRemappings[output.normalize()] = relativePath
+            outputs.append((relativePath, output))
+        }
+        func remapping(for path: Path) -> Path? {
+            outputRemappings[path.normalize()] ?? inputRemappings[path.normalize()]
+        }
+        self.inputs = inputs
+        self.outputs = outputs
+        self.arguments = task.commandLine.map { arg in
+            switch arg {
+            case .literal(let byteString):
+                return .init(byteString.asString)
+            case .path(let path):
+                if let remapped = remapping(for: path) {
+                    return .init(relativePath: remapped)
+                }
+                // Localization operands may prefix a declared input path with a name or locale.
+                if !path.isAbsolute, let range = path.str.range(of: ":/") {
+                    let start = path.str.index(after: range.lowerBound)
+                    if let remapped = inputRemappings[Path(path.str[start...]).normalize()] {
+                        return .init(String(path.str[..<start]), relativePath: remapped)
+                    }
+                }
+                return .init(path.str)
+            case .parentPath(let path):
+                if let remapped = remapping(for: path) {
+                    return .init(relativePath: remapped.dirname)
+                }
+                return .init(path.dirname.str)
+            }
+        }
+    }
+}
+
 fileprivate struct CacheKey {
-    let commandLine: [CommandLineArgument]
+    let arguments: [SandboxedArgument]
     let environmentBindings: EnvironmentBindings
-    let workingDirectory: Path
+    let additionalSignatureData: String
+    let executableDirectory: Path?
     let version: Int
     let inputIDs: [ToolchainDataID]
 
-    init(commandLine: [CommandLineArgument], environmentBindings: EnvironmentBindings, workingDirectory: Path, version: Int, inputIDs: [ToolchainDataID]) {
-        self.commandLine = commandLine
-        self.environmentBindings = environmentBindings
-        self.workingDirectory = workingDirectory
-        self.inputIDs = inputIDs
-        self.version = version
-    }
-
     func store(in cas: ToolchainCAS) async throws -> ToolchainDataID {
         let serializer = MsgPackSerializer()
-        serializer.beginAggregate(4)
-        serializer.serialize(commandLine)
+        serializer.beginAggregate(5)
+        serializer.serialize(arguments)
         serializer.serialize(environmentBindings)
-        serializer.serialize(workingDirectory)
+        serializer.serialize(additionalSignatureData)
+        serializer.serialize(executableDirectory)
         serializer.serialize(version)
         serializer.endAggregate()
         return try await cas.store(object: .init(data: serializer.byteString, refs: inputIDs))
@@ -391,12 +446,13 @@ fileprivate struct CacheKey {
             throw StubError.error("Could not load cached value")
         }
         let deserializer = MsgPackDeserializer(casObject.data)
-        try deserializer.beginAggregate(4)
-        let commandLine: [CommandLineArgument] = try deserializer.deserialize()
+        try deserializer.beginAggregate(5)
+        let arguments: [SandboxedArgument] = try deserializer.deserialize()
         let environmentBindings: EnvironmentBindings = try deserializer.deserialize()
-        let workingDirectory: Path = try deserializer.deserialize()
+        let additionalSignatureData: String = try deserializer.deserialize()
+        let executableDirectory: Path? = try deserializer.deserialize()
         let version: Int = try deserializer.deserialize()
-        return CacheKey(commandLine: commandLine, environmentBindings: environmentBindings, workingDirectory: workingDirectory, version: version, inputIDs: casObject.refs)
+        return CacheKey(arguments: arguments, environmentBindings: environmentBindings, additionalSignatureData: additionalSignatureData, executableDirectory: executableDirectory, version: version, inputIDs: casObject.refs)
     }
 }
 
@@ -438,9 +494,9 @@ fileprivate final class CapturingTaskOutputDelegate: TaskOutputDelegate {
     init(underlyingTaskOutputDelegate: any TaskOutputDelegate) {
         self.underlyingTaskOutputDelegate = underlyingTaskOutputDelegate
         self.capturingDiagnosticsEngine = .init()
-        self.capturingDiagnosticsEngine.addHandler { diagnostic in
-            self.capturedDiagnostics.append(diagnostic)
-            self.underlyingTaskOutputDelegate.diagnosticsEngine.emit(diagnostic)
+        self.capturingDiagnosticsEngine.addHandler { [weak self] diagnostic in
+            self?.capturedDiagnostics.append(diagnostic)
+            self?.underlyingTaskOutputDelegate.diagnosticsEngine.emit(diagnostic)
         }
     }
 

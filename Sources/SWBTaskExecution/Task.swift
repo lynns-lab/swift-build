@@ -230,6 +230,8 @@ package final class Task: ExecutableTask, Serializable, Encodable {
                 }
             }
         }
+        var inputs = paths(nodes: builder.inputs)
+        inputs.append(contentsOf: builder.runtimeInputPaths)
         self.init(
             type: builder.type,
             dependencyData: builder.dependencyData,
@@ -249,7 +251,7 @@ package final class Task: ExecutableTask, Serializable, Encodable {
             llbuildControlDisabled: builder.llbuildControlDisabled,
             targetDependencies: builder.targetDependencies,
             isGate: builder.isGate,
-            inputPaths: paths(nodes: builder.inputs),
+            inputPaths: inputs,
             outputPaths: paths(nodes: builder.outputs),
             executionInputs: builder.usesExecutionInputs ? builder.inputs.map { ExecutionNode(identifier: $0.identifier) } : nil,
             showInLog: builder.showInLog,

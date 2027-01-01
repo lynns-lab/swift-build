@@ -503,6 +503,7 @@ public final class BuiltinMacros {
     public static let ARCHS_STANDARD_INCLUDING_64_BIT = BuiltinMacros.declareStringListMacro("ARCHS_STANDARD_INCLUDING_64_BIT")
     public static let ASSETCATALOG_COMPILER_DEPENDENCY_INFO_FILE = BuiltinMacros.declarePathMacro("ASSETCATALOG_COMPILER_DEPENDENCY_INFO_FILE")
     public static let ASSETCATALOG_COMPILER_INCLUDED_LANGUAGES = BuiltinMacros.declareStringListMacro("ASSETCATALOG_COMPILER_INCLUDED_LANGUAGES")
+    public static let ASSETCATALOG_OTHER_FLAGS = BuiltinMacros.declareStringListMacro("ASSETCATALOG_OTHER_FLAGS")
     public static let ASSETCATALOG_COMPILER_INCLUDE_STICKER_CONTENT = BuiltinMacros.declareBooleanMacro("ASSETCATALOG_COMPILER_INCLUDE_STICKER_CONTENT")
     public static let ASSETCATALOG_COMPILER_INFOPLIST_CONTENT_FILE = BuiltinMacros.declarePathMacro("ASSETCATALOG_COMPILER_INFOPLIST_CONTENT_FILE")
     public static let ASSETCATALOG_COMPILER_INPUTS = BuiltinMacros.declarePathListMacro("ASSETCATALOG_COMPILER_INPUTS")
@@ -806,6 +807,7 @@ public final class BuiltinMacros {
     public static let HEADER_OUTPUT_DIR = BuiltinMacros.declareStringMacro("HEADER_OUTPUT_DIR")
     public static let HEADER_SEARCH_PATHS = BuiltinMacros.declarePathListMacro("HEADER_SEARCH_PATHS")
     public static let IBC_REGIONS_AND_STRINGS_FILES = BuiltinMacros.declareStringListMacro("IBC_REGIONS_AND_STRINGS_FILES")
+    public static let IBSC_OTHER_FLAGS = BuiltinMacros.declareStringListMacro("IBSC_OTHER_FLAGS")
     public static let IBC_EXEC = BuiltinMacros.declarePathMacro("IBC_EXEC")
     public static let IGNORE_BUILD_PHASES = BuiltinMacros.declareBooleanMacro("IGNORE_BUILD_PHASES")
     public static let IGNORE_CREATED_BY_BUILD_SYSTEM_ATTRIBUTE_DURING_CLEAN = BuiltinMacros.declareBooleanMacro("IGNORE_CREATED_BY_BUILD_SYSTEM_ATTRIBUTE_DURING_CLEAN")
@@ -1580,6 +1582,7 @@ public final class BuiltinMacros {
         ARCHS_STANDARD_INCLUDING_64_BIT,
         ASSETCATALOG_COMPILER_DEPENDENCY_INFO_FILE,
         ASSETCATALOG_COMPILER_INCLUDED_LANGUAGES,
+        ASSETCATALOG_OTHER_FLAGS,
         ASSETCATALOG_COMPILER_INCLUDE_STICKER_CONTENT,
         ASSETCATALOG_COMPILER_INFOPLIST_CONTENT_FILE,
         ASSETCATALOG_COMPILER_INPUTS,
@@ -1997,6 +2000,7 @@ public final class BuiltinMacros {
         HOME,
         HOST_PLATFORM,
         IBC_REGIONS_AND_STRINGS_FILES,
+        IBSC_OTHER_FLAGS,
         IBC_EXEC,
         IGNORE_BUILD_PHASES,
         IGNORE_CREATED_BY_BUILD_SYSTEM_ATTRIBUTE_DURING_CLEAN,

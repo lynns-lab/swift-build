@@ -1053,7 +1053,7 @@ fileprivate extension BuildDescription {
 
         // FIXME: This signature logic should be moved into the BuildDescription itself.
         let invalidationSignature = managerFS.filesSignature(invalidationPaths)
-        if invalidationSignature != self.invalidationSignature {
+        if invalidationSignature != self.invalidationSignature || inputPathsHaveChanged(fs: managerFS) {
             return false
         }
 
