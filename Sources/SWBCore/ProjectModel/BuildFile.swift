@@ -190,6 +190,25 @@ public final class BuildFile: ProjectModelItem {
         }
     }
 
+    /// The package has already selected this file for the consuming copy phase.
+    package init(unfiltered file: BuildFile) {
+        guid = file.guid
+        buildableItem = file.buildableItem
+        headerVisibility = file.headerVisibility
+        additionalArgs = file.additionalArgs
+        decompress = file.decompress
+        migCodegenFiles = file.migCodegenFiles
+        intentsCodegenVisibility = file.intentsCodegenVisibility
+        resourceRule = file.resourceRule
+        codeSignOnCopy = file.codeSignOnCopy
+        removeHeadersOnCopy = file.removeHeadersOnCopy
+        shouldLinkWeakly = file.shouldLinkWeakly
+        assetTags = file.assetTags
+        platformFilters = []
+        buildConfigurationFilters = []
+        shouldWarnIfNoRuleToProcess = file.shouldWarnIfNoRuleToProcess
+    }
+
     public init(guid: String, targetProductGuid: String, platformFilters: Set<PlatformFilter> = Set(), buildConfigurationFilters: Set<BuildConfigurationFilter> = Set()) {
         self.guid = guid
         self.codeSignOnCopy = true

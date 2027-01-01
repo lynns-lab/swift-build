@@ -497,7 +497,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 if let referenceTarget = self.context.workspaceContext.workspace.dynamicTarget(for: guid, dynamicallyBuildingTargets: context.globalProductPlan.dynamicallyBuildingTargets) {
                     let parameters = resolver.configuredTarget?.parameters ?? BuildParameters(configuration: nil)
                     let settings = resolver.settingsForProductReferenceTarget(referenceTarget, parameters: parameters)
-                    if referenceTarget.usesSwift(context: context, objectLibraryScope: objectLibraryScope) {
+                    if referenceTarget.usesSwift(context: context, objectLibrary: library) {
                         isKnownToUseSwift = true
                         // TODO: Possibly this algorithm should move to looking at TARGET_TRIPLES rather than ARCHS, but there is likely some work to do there as initial exploration indicated that the Settings object for the referenceTarget ended up with a surprising set of triples (for the same set of architectures). But this likely won't be necessary until there are clients using triples (rather than component inputs) which go through this code path.
                         var architectures = scope.evaluate(BuiltinMacros.ARCHS)
@@ -626,7 +626,9 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 // Derive the path from the producer's EXECUTABLE_PATH, matching where the producer writes the bundle; the
                 // build file's reference path can differ in name (e.g. on Windows, where there's no "lib" prefix and the extension is ".lib").
                 let producerBinaryPath = producingTargetSettings.globalScope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(producerScope.evaluate(BuiltinMacros.EXECUTABLE_PATH))
-                return Path(producerBinaryPath.str + ".ssaf-staticlib.json")
+                let summary = Path(producerBinaryPath.str + ".ssaf-staticlib.json")
+                if let library, let outputs = context.globalProductPlan.plannedProductOutputs[library.resolver.producer], !outputs.contains(summary) { return nil }
+                return summary
             }
 
             if fileType.conformsTo(context.lookupFileType(identifier: "archive.ar")!) {
@@ -844,11 +846,8 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                         continue
                     case .staticLibrary:
                         var foundMatch = false
-                        let currentTripleString = scope.evaluate(BuiltinMacros.CURRENT_TARGET_TRIPLE)
                         for variant in artifact.variants {
-                            if variant.supportedTriples == nil || variant.supportedTriples?.contains(where: {
-                                compareUnversionedTripleStrings($0, currentTripleString)
-                            }) == true {
+                            if variant.matches(scope) {
                                 foundMatch = true
                                 librarySpecifiers.append(LinkerSpec.LibrarySpecifier(
                                     kind: .static,
@@ -869,7 +868,7 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                 }
                 continue
             } else if fileType.conformsTo(identifier: "compiled.object-library") {
-                let library = LinkerSpec.LibrarySpecifier(
+                let specifier = LinkerSpec.LibrarySpecifier(
                     kind: .objectLibrary,
                     path: absolutePath,
                     mode: .normal,
@@ -877,13 +876,13 @@ package final class SourcesTaskProducer: FilesBasedBuildPhaseTaskProducerBase, F
                     isKnownToUseSwift: isKnownToUseSwift,
                     swiftModulePaths: swiftModulePaths,
                     swiftModuleAdditionalLinkerArgResponseFilePaths: swiftModuleAdditionalLinkerArgResponseFilePaths,
-                    explicitDependencies: [absolutePath],
+                    explicitDependencies: library?.inputs ?? [absolutePath],
                 )
                 let index = objectLibraryIndices[absolutePath] ?? objectLibraryAliases.compactMap { objectLibraryIndices[$0] }.first ?? librarySpecifiers.count
                 if index == librarySpecifiers.count {
-                    librarySpecifiers.append(library)
+                    librarySpecifiers.append(specifier)
                 } else {
-                    librarySpecifiers[index] = library
+                    librarySpecifiers[index] = specifier
                 }
                 objectLibraryIndices[absolutePath] = index
                 for alias in objectLibraryAliases {
@@ -2547,11 +2546,12 @@ package func isAssetCatalog(scope: MacroEvaluationScope, fileType: FileTypeSpec,
 // FIXME: There is similar code in `ProductPlan` and `SwiftStandardLibrariesTaskProducer`, this should eventually live in a central place.
 private extension Target {
     /// Check whether at least one source code file is written in Swift.
-    func usesSwift(context: TaskProducerContext, objectLibraryScope: MacroEvaluationScope?) -> Bool {
+    func usesSwift(context: TaskProducerContext, objectLibrary: ObjectLibraryProduct?) -> Bool {
         guard let phase = (self as? StandardTarget)?.sourcesBuildPhase else { return false }
-        if let scope = objectLibraryScope {
+        if let objectLibrary {
+            let scope = objectLibrary.scope
             guard let swift = context.lookupFileType(identifier: "sourcecode.swift") else { return false }
-            return scope.generatesTestSources(BuildFilesProcessingContext(scope)) || phase.containsFiles(ofType: swift, context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
+            return scope.generatesTestSources(BuildFilesProcessingContext(scope), globalScope: objectLibrary.resolver.settings.globalScope) || phase.containsFiles(ofType: swift, context.workspaceContext.workspace, context, scope, FilePathResolver(scope: scope))
         }
         return phase.buildFiles.compactMap { try? context.resolveBuildFileReference($0).fileType }.filter { $0.conformsTo(context.getSpec("sourcecode.swift") as! FileTypeSpec) }.count > 0
     }

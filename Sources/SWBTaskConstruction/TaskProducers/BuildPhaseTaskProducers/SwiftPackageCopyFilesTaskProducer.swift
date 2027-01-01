@@ -21,8 +21,6 @@ import SWBMacro
 final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
     static func buildFilesForPackages(context: TargetTaskProducerContext, frameworksBuildPhase: FrameworksBuildPhase?) -> [BuildFile] {
         let scope = context.settings.globalScope
-        let currentPlatformFilter = PlatformFilter(scope)
-        let currentBuildConfigurationFilter = BuildConfigurationFilter(scope)
         var processedBuildFileGUIDs = [String]()
 
         func lookupProductType(_ ident: String) -> ProductTypeSpec? {
@@ -41,18 +39,21 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
         }
 
         func recursiveBuildFilesForPackageProducts(phase: BuildPhaseWithBuildFiles) -> [BuildFile] {
-            var phases = [phase]
+            var phases: [(BuildPhaseWithBuildFiles, Target?)] = [(phase, nil)]
             var enqueuedPhaseGUIDs: Set<String> = []
             var buildFiles: [BuildFile] = []
-            // Don't include the files from the input build phase in the output.
-            var includeBuildFiles = false
-            while let phase = phases.first {
+            while let (phase, owner) = phases.first {
                 phases.removeFirst()
+                lazy var phaseScope = owner.map { context.settingsForProductReferenceTarget($0, parameters: context.settings.parameters).globalScope } ?? scope
                 for file in phase.buildFiles {
-                    guard currentPlatformFilter.matches(file.platformFilters) else { continue }
-                    guard currentBuildConfigurationFilter.matches(file.buildConfigurationFilters) else { continue }
+                    let conditional = !file.platformFilters.isEmpty || !file.buildConfigurationFilters.isEmpty
+                    if conditional {
+                        guard PlatformFilter(phaseScope).matches(file.platformFilters), BuildConfigurationFilter(phaseScope).matches(file.buildConfigurationFilters) else { continue }
+                    }
 
-                    if includeBuildFiles {
+                    // Outside a package product, direct framework references
+                    // use the explicit copy phase.
+                    if owner != nil || context.configuredTarget?.target.type == .packageProduct {
                         buildFiles.append(file)
                     }
                     if case .targetProduct(let guid) = file.buildableItem, let target = context.workspaceContext.workspace.target(for: guid) {
@@ -68,19 +69,18 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
                             }
 
                             if !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                                phases.append(frameworksBuildPhase)
+                                phases.append((frameworksBuildPhase, target))
                                 enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
                             }
                             continue
                         }
                         // If this references a standard target from a package, it could also reference additional frameworks.
                         if context.workspaceContext.workspace.project(for: target).isPackage, let target = target as? StandardTarget, let frameworksBuildPhase = target.frameworksBuildPhase, !enqueuedPhaseGUIDs.contains(frameworksBuildPhase.guid) {
-                            phases.append(frameworksBuildPhase)
+                            phases.append((frameworksBuildPhase, target))
                             enqueuedPhaseGUIDs.insert(frameworksBuildPhase.guid)
                         }
                     }
                 }
-                includeBuildFiles = true
             }
 
             return buildFiles
@@ -123,12 +123,7 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
 
         func frameworksFor(phase: BuildPhaseWithBuildFiles?, outputPathsToFilter: [Path]) -> [BuildFile] {
             guard let phase else { return [] }
-            // If the frameworks phase we are starting with is itself declared in a package product, include its build files in the automatic discovery. For all other target types, XCFrameworks have to be manually added to the copy phase, so we do not include their build files here.
-            let isPackageProduct = context.configuredTarget?.target.type == .packageProduct
-            let initialBuildFiles = isPackageProduct ? phase.buildFiles : []
-            return (initialBuildFiles + recursiveBuildFilesForPackageProducts(phase: phase)).filter { buildFile in
-                guard currentPlatformFilter.matches(buildFile.platformFilters) else { return false }
-                guard currentBuildConfigurationFilter.matches(buildFile.buildConfigurationFilters) else { return false }
+            return recursiveBuildFilesForPackageProducts(phase: phase).filter { buildFile in
                 guard let resolvedBuildFile = try? context.resolveBuildFileReference(buildFile) else { return false }
                 // If the given framework is already embedded by the explicit Copy Frameworks phase, skip it, unless its dynamic variant is being used.
                 guard buildFile.buildsDynamically(context) || !outputPathsToFilter.contains(resolvedBuildFile.absolutePath) else { return false }
@@ -150,47 +145,16 @@ final class SwiftPackageCopyFilesTaskProducer: CopyFilesTaskProducer {
             let outputPaths = frameworksBuildPhase.buildFiles.compactMap { try? context.resolveBuildFileReference($0).absolutePath }
             let buildFilesToInclude = frameworksFor(phase: frameworksBuildPhase, outputPathsToFilter: outputPaths)
 
-            // There can still be multiple build files for the same framework that differ in their platform and build configuration filters, we need to merge them.
-            var buildFilesPerOutputPath = [Path: [BuildFile]]()
-            for buildFile in buildFilesToInclude {
-                guard let resolvedBuildFile = try? context.resolveBuildFileReference(buildFile) else { continue }
-                buildFilesPerOutputPath[resolvedBuildFile.absolutePath, default: []].append(buildFile)
+            // Filters belong to the declaring package. Deduplicate the selected
+            // files before the copy phase runs in the consuming app's configuration.
+            var seen = Set<Path>()
+            return buildFilesToInclude.compactMap { file in
+                guard let path = try? context.resolveBuildFileReference(file).absolutePath, seen.insert(path).inserted else { return nil }
+                if case .targetProduct(let guid) = file.buildableItem {
+                    return BuildFile(guid: file.guid, targetProductGuid: guid)
+                }
+                return file.platformFilters.isEmpty && file.buildConfigurationFilters.isEmpty ? file : BuildFile(unfiltered: file)
             }
-
-            let buildFiles: [BuildFile] = buildFilesPerOutputPath.compactMap { _, buildFiles -> BuildFile? in
-                // We can use the first build file as representative for anything but platform and build configuration filters, because they are all created uniformly by SwiftPM.
-                guard let firstBuildFile = buildFiles.first else { return nil }
-
-                let platformFilters = buildFiles.map { $0.platformFilters }
-                let aggregatedPlatformFilters: Set<PlatformFilter>
-                if platformFilters.contains(where: { $0.isEmpty }) {
-                    aggregatedPlatformFilters = [] // If any build file supports all platforms, we embed for all platforms.
-                } else {
-                    aggregatedPlatformFilters = platformFilters.reduce([]) { $0.union($1) }
-                }
-
-                let buildConfigurationFilters = buildFiles.map { $0.buildConfigurationFilters }
-                let aggregatedBuildConfigurationFilters: Set<BuildConfigurationFilter>
-                if buildConfigurationFilters.contains(where: { $0.isEmpty }) {
-                    aggregatedBuildConfigurationFilters = [] // If any build file supports all configurations, we embed for all configurations.
-                } else {
-                    aggregatedBuildConfigurationFilters = buildConfigurationFilters.reduce([]) { $0.union($1) }
-                }
-
-                let target: Target
-                if case .targetProduct(let guid) = firstBuildFile.buildableItem, let _target = context.workspaceContext.workspace.target(for: guid)  {
-                    target = _target
-                } else {
-                    // If this isn't a target product reference, it has to be a `binaryTarget` which does not support platform or build configuration filters by definition, so we can return the first build file instead.
-                    assert(aggregatedPlatformFilters.isEmpty)
-                    assert(aggregatedBuildConfigurationFilters.isEmpty)
-                    return firstBuildFile
-                }
-
-                return BuildFile(guid: firstBuildFile.guid, targetProductGuid: target.guid, platformFilters: aggregatedPlatformFilters, buildConfigurationFilters: aggregatedBuildConfigurationFilters)
-            }
-
-            return buildFiles
         } else {
             return []
         }

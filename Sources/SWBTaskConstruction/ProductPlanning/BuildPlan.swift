@@ -186,29 +186,42 @@ package final class BuildPlan: StaleFileRemovalContext {
                 }
             }
 
-            // Object libraries may be assembled, copied, or supplied by a script. Plan
-            // those outputs first so consumers only link directories that will exist.
-            let libraries = productPlanResultContexts.filter {
-                $0.productPlan.forTarget != nil && $0.productPlan.taskProducerContext.settings.globalScope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib"
-            }
-            if libraries.isEmpty {
-                await producersToEvaluate.parallelForEach(group: &group, maximumParallelism: 100, generate)
-            } else {
-                let libraryIDs = Set(libraries.map(ObjectIdentifier.init))
-                func producesLibrary(_ entry: Entry) -> Bool {
-                    libraryIDs.contains(ObjectIdentifier(entry.resultContext)) && (entry.producer is SourcesTaskProducer || entry.producer is ShellScriptTaskProducer || entry.producer is CopyFilesTaskProducer || entry.producer is CustomTaskProducer)
+            // Object libraries can be assembled, copied or supplied by scripts. A
+            // custom rule can also turn a header into a source or just another header.
+            // Plan those tasks before deciding which products to link and sign.
+            var libraries: [ProductPlanResultContext] = []
+            var ruleTargets: [ProductPlanResultContext] = []
+            for result in productPlanResultContexts {
+                guard let target = result.productPlan.forTarget?.target as? StandardTarget else { continue }
+                let context = result.productPlan.taskProducerContext
+                let scope = context.settings.globalScope
+                if scope.evaluate(BuiltinMacros.MACH_O_TYPE) == "objectlib" {
+                    libraries.append(result)
+                } else if !target.buildRules.isEmpty, scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("build"),
+                          target.sourcesBuildPhase?.buildFiles.contains(where: { file in
+                              (try? context.resolveBuildFileReference(file).fileType.conformsToAny(context.specRegistry.headerFileTypes)) == true
+                          }) == true {
+                    ruleTargets.append(result)
                 }
-                await withTaskGroup(of: Void.self) { libraryGroup in
-                    await producersToEvaluate.filter(producesLibrary).parallelForEach(group: &libraryGroup, maximumParallelism: 100, generate)
+            }
+            var remaining = producersToEvaluate
+            for batch in [libraries, ruleTargets] where !batch.isEmpty {
+                let ids = Set(batch.map(ObjectIdentifier.init))
+                func producesProduct(_ entry: Entry) -> Bool {
+                    ids.contains(ObjectIdentifier(entry.resultContext)) && (entry.producer is SourcesTaskProducer || entry.producer is ShellScriptTaskProducer || entry.producer is CopyFilesTaskProducer || entry.producer is CustomTaskProducer)
+                }
+                await withTaskGroup(of: Void.self) { productGroup in
+                    await remaining.lazy.filter(producesProduct).parallelForEach(group: &productGroup, maximumParallelism: 100, generate)
                 }
                 await aggregationQueue.sync {}
-                for library in libraries {
-                    if let target = library.productPlan.forTarget {
-                        globalProductPlan.objectLibraryOutputs[target] = library.outputPaths
+                for context in batch {
+                    if let target = context.productPlan.forTarget {
+                        globalProductPlan.plannedProductOutputs[target] = context.outputPaths
                     }
                 }
-                await producersToEvaluate.lazy.filter { !producesLibrary($0) }.parallelForEach(group: &group, maximumParallelism: 100, generate)
+                remaining.removeAll(where: producesProduct)
             }
+            await remaining.parallelForEach(group: &group, maximumParallelism: 100, generate)
 
             // Wait for task production.
             await group.waitForAll()

@@ -48,8 +48,8 @@ package final class GlobalProductPlan: GlobalTargetInfoProvider
     /// The target task info for each configured target.
     private(set) var targetGateNodes: [ConfiguredTarget: TargetGateNodes]
 
-    // Populated between object library task generation and planning their consumers.
-    var objectLibraryOutputs: [ConfiguredTarget: Set<Path>] = [:]
+    // Published between planning batches for consumers and postprocessing tasks.
+    var plannedProductOutputs: [ConfiguredTarget: Set<Path>] = [:]
 
     /// The imparted build properties for each configured target.
     ///
